@@ -68,7 +68,7 @@ export const PREP_LABEL: Record<string, string> = {
   failed: 'Failed', cancelled: 'Cancelled',
 }
 export const APP_LABEL: Record<string, string> = {
-  not_applied: 'Not applied', applied: 'Applied', interviewing: 'Interviewing', rejected: 'Rejected',
+  not_applied: 'Not applied', in_progress: 'In progress', applied: 'Applied', interviewing: 'Interviewing', rejected: 'Rejected',
   offer_received: 'Offer received', withdrawn: 'Withdrawn',
 }
 export function prepTone(s?: string): 'sage' | 'gold' | 'forest' | 'clay' {

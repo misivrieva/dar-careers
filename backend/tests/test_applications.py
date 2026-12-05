@@ -13,6 +13,7 @@ def _yes(client, db, alex_cv, title="Technical Account Manager"):
     onboard(db)
     j = db.query(Job).filter_by(title=title).one()
     client.post(f"/api/jobs/{j.id}/swipe", json={"decision": "yes", "idempotency_key": key()})
+    assert client.post(f"/api/jobs/{j.id}/application").status_code == 200
     return j
 
 

@@ -1,7 +1,7 @@
 """Versioned upgrades for databases created before migration tracking."""
 from sqlalchemy import inspect, text
 
-from .models import AccountIdentity, LoginSession
+from .models import AccountIdentity, LoginSession, NotificationSettings, RoleNote, SavedJob
 
 
 def upgrade(engine) -> None:
@@ -29,3 +29,10 @@ def upgrade(engine) -> None:
         if 2 not in versions:
             LoginSession.__table__.create(conn, checkfirst=True)
             conn.exec_driver_sql("INSERT INTO dar_schema_migrations (version) VALUES (2)")
+        if 3 not in versions:
+            schema = inspect(conn)
+            if "started_at" not in {column["name"] for column in schema.get_columns("applications")}:
+                conn.exec_driver_sql("ALTER TABLE applications ADD COLUMN started_at TIMESTAMP")
+            for model in (SavedJob, RoleNote, NotificationSettings):
+                model.__table__.create(conn, checkfirst=True)
+            conn.exec_driver_sql("INSERT INTO dar_schema_migrations (version) VALUES (3)")

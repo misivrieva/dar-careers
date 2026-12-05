@@ -10,7 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from .config import get_settings
 from .database import SessionLocal, init_engine
 from .providers.registry import sync_registry
-from .routes import auth, jobs, profile, system
+from .routes import auth, comparison, jobs, notifications, profile, system
 from .security import check_config, guard
 from .workers.tasks import Worker
 
@@ -39,7 +39,9 @@ app.add_middleware(CORSMiddleware, allow_origins=[o.strip() for o in get_setting
                    expose_headers=["Content-Disposition"])
 app.include_router(auth.router)
 app.include_router(profile.router)
+app.include_router(comparison.router)
 app.include_router(jobs.router)
+app.include_router(notifications.router)
 app.include_router(system.router)
 
 

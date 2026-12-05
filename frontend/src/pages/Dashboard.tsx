@@ -21,6 +21,12 @@ export default function Dashboard() {
         <span aria-hidden className="text-2xl">→</span>
       </motion.button>
 
+      <div className="mb-6 flex flex-wrap gap-2">
+        <Link to="/search" className="btn-soft">Search jobs</Link>
+        <Link to="/jobs?tab=saved" className="btn-ghost">Saved roles</Link>
+        <Link to="/compare" className="btn-ghost">Compare roles</Link>
+      </div>
+
       {(data.questions?.length > 0 || data.agent_question) && (
         <div className="card mb-6 border-gold/40 bg-gold/5 p-4">
           <div className="text-xs font-medium uppercase tracking-wider text-gold">A quick question from your agent</div>

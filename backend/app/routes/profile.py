@@ -11,10 +11,11 @@ from ..agents import memory
 from ..config import get_settings
 from ..database import get_db
 from ..models import (AgentRun, Application, BackgroundTask, CandidateFact, CandidateProfile, DiscoverySession, Document,
-                      Feedback, JobMatch, OnboardingMessage, Preference, Requirement, SearchStrategy, Swipe, UploadedDocument, User)
+                      Feedback, JobMatch, NotificationSettings, OnboardingMessage, Preference, Requirement, RoleNote, SavedJob,
+                      SearchStrategy, Swipe, UploadedDocument, User)
 from ..schemas import ConsentIn, OnboardingMessageIn, PreferencePatch, ProfilePatch
 from ..services import cv_parser, onboarding
-from .deps import current_user
+from .deps import current_user, lock_account_write
 
 router = APIRouter(prefix="/api")
 
@@ -39,10 +40,7 @@ def consent(body: ConsentIn, user: User = Depends(current_user), db: Session = D
 async def upload_cv(file: UploadFile = File(...), user: User = Depends(current_user), db: Session = Depends(get_db)):
     data = await file.read(get_settings().upload_max_bytes + 1)
     # Hold the account write lock through file creation and profile commit.
-    unlocked = db.execute(update(User).where(User.id == user.id, User.deleting_data.is_(False))
-                          .values(deleting_data=False)).rowcount
-    if not unlocked:
-        raise HTTPException(409, "Data deletion is in progress.")
+    lock_account_write(db, user.id)
     try:
         doc = cv_parser.store_upload(db, user.id, file.filename or "cv.txt", data)
     except cv_parser.UploadRejected as e:
@@ -233,8 +231,9 @@ def delete_data(user: User = Depends(current_user), db: Session = Depends(get_db
     except OSError as exc:
         raise HTTPException(503, "File cleanup is incomplete. Retry deletion from your profile.") from exc
 
-    for model in (Document, Application, Feedback, Swipe, JobMatch, DiscoverySession, AgentRun, BackgroundTask, Preference,
-                  Requirement, OnboardingMessage, SearchStrategy, CandidateFact, CandidateProfile, UploadedDocument):
+    for model in (NotificationSettings, RoleNote, SavedJob, Document, Application, Feedback, Swipe, JobMatch,
+                  DiscoverySession, AgentRun, BackgroundTask, Preference, Requirement, OnboardingMessage,
+                  SearchStrategy, CandidateFact, CandidateProfile, UploadedDocument):
         db.query(model).filter(model.user_id == uid).delete(synchronize_session=False)
     db.execute(update(User).where(User.id == uid).values(
         onboarding_stage="upload", llm_consent=False, include_uncertain=True,

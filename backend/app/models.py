@@ -258,6 +258,13 @@ class DiscoverySession(Base):
     completed_at: Mapped[datetime | None] = mapped_column(DateTime)
 
 
+class SavedJob(Base):
+    __tablename__ = "saved_jobs"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    job_id: Mapped[int] = mapped_column(ForeignKey("jobs.id", ondelete="CASCADE"), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
 class Swipe(Base):
     __tablename__ = "swipes"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -291,7 +298,8 @@ class Application(Base):
     prep_status: Mapped[str] = mapped_column(String(30), default="pending")
     # pending|generating|ready_for_review|needs_correction|failed|cancelled
     app_status: Mapped[str] = mapped_column(String(30), default="not_applied")
-    # not_applied|applied|interviewing|rejected|offer_received|withdrawn
+    # not_applied (legacy)|in_progress|applied|interviewing|rejected|offer_received|withdrawn
+    started_at: Mapped[datetime | None] = mapped_column(DateTime)
     comment: Mapped[str | None] = mapped_column(Text)
     input_hash: Mapped[str | None] = mapped_column(String(64))
     version: Mapped[int] = mapped_column(Integer, default=0)
@@ -386,3 +394,23 @@ class EvalResult(Base):
     status: Mapped[str] = mapped_column(String(20))  # passed|failed|skipped|uncertain
     severity: Mapped[str] = mapped_column(String(20))
     detail: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class RoleNote(Base):
+    """The candidate's original private note and its editable interpretation."""
+
+    __tablename__ = "role_notes"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    job_id: Mapped[int] = mapped_column(ForeignKey("jobs.id", ondelete="CASCADE"), primary_key=True)
+    text: Mapped[str] = mapped_column(Text)
+    organised: Mapped[dict | None] = mapped_column(JSON)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class NotificationSettings(Base):
+    __tablename__ = "notification_settings"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    verified_email: Mapped[str] = mapped_column(String(254))
+    weekly_digest: Mapped[bool] = mapped_column(Boolean, default=False)
+    application_reminders: Mapped[bool] = mapped_column(Boolean, default=False)

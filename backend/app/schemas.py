@@ -200,7 +200,7 @@ class PreferencePatch(BaseModel):
 
 
 class ApplicationPatch(BaseModel):
-    app_status: Literal["not_applied", "applied", "interviewing", "rejected", "offer_received", "withdrawn"] | None = None
+    app_status: Literal["not_applied", "in_progress", "applied", "interviewing", "rejected", "offer_received", "withdrawn"] | None = None
     comment: str | None = Field(None, max_length=4000)
 
 

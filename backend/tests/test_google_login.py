@@ -9,7 +9,7 @@ CALLBACK = "/api/auth/google/callback"
 def test_google_login_gates_app_and_isolates_accounts(db, monkeypatch, alex_cv):
     from app.config import get_settings
     from app.main import app
-    from app.models import LoginSession, User
+    from app.models import LoginSession, NotificationSettings, User
     from app.routes import auth
 
     settings = get_settings()
@@ -32,7 +32,8 @@ def test_google_login_gates_app_and_isolates_accounts(db, monkeypatch, alex_cv):
 
             def claims(code, verifier, _settings):
                 assert code == "example-code" and verifier
-                return {"email_verified": True, "sub": subject, "nonce": params["nonce"][0]}
+                return {"email_verified": True, "email": f"{subject}@example.com",
+                        "sub": subject, "nonce": params["nonce"][0]}
 
             monkeypatch.setattr(auth, "_google_claims", claims)
             callback = client.get(CALLBACK, params={"code": "example-code", "state": params["state"][0]},
@@ -54,6 +55,9 @@ def test_google_login_gates_app_and_isolates_accounts(db, monkeypatch, alex_cv):
         assert sign_in(first, "first-google-subject") == first_id
         assert db.query(User).count() == 3
         assert db.query(LoginSession).count() == 2
+        first_prefs = db.get(NotificationSettings, first_id)
+        assert first_prefs.verified_email == "first-google-subject@example.com"
+        assert not first_prefs.weekly_digest and not first_prefs.application_reminders
 
 
 def test_google_callback_rejects_wrong_state_and_nonce(client, monkeypatch):

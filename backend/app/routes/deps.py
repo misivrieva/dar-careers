@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from fastapi import Depends, HTTPException, Request
+from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -9,6 +10,14 @@ from ..config import get_settings
 from ..database import get_db
 from ..models import AccountIdentity, Job, JobMatch, User
 from ..security import _is_local_direct
+
+
+def lock_account_write(db: Session, user_id: int) -> None:
+    """Serialize writes with profile deletion before changing account-owned data."""
+    count = db.execute(update(User).where(User.id == user_id, User.deleting_data.is_(False))
+                       .values(deleting_data=False)).rowcount
+    if not count:
+        raise HTTPException(409, "Data deletion is in progress.")
 
 
 def current_user(request: Request, db: Session = Depends(get_db)) -> User:
