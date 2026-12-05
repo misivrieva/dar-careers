@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from time import monotonic
 from datetime import timedelta
 from uuid import uuid4
 
@@ -18,6 +19,7 @@ from sqlalchemy.orm import Session
 from ..config import get_settings
 from ..database import SessionLocal
 from ..models import BackgroundTask, User, now
+from ..services.notifications import NOTIFICATION_KINDS, deliver_notification, schedule_notifications
 
 log = logging.getLogger("dar.worker")
 MAX_TASK_ATTEMPTS = 3
@@ -94,6 +96,7 @@ def run_task(task_id: int, token: str) -> None:
                 t = db.get(BackgroundTask, task_id)
                 if t is None or t.claim_token != token or t.status != "running":
                     return
+                finished_status = "done"
                 if t.kind == "generate_application":
                     from ..services.applications import generate
 
@@ -107,9 +110,11 @@ def run_task(task_id: int, token: str) -> None:
                     from ..services.discovery import rank_employers
 
                     refresh_boards(db, [e.id for e in rank_employers(db, t.user_id, get_settings().agent_max_boards)])
+                elif t.kind in NOTIFICATION_KINDS and not deliver_notification(db, t):
+                    finished_status = "cancelled"
                 result = db.execute(update(BackgroundTask).where(
                     BackgroundTask.id == task_id, BackgroundTask.claim_token == token,
-                ).values(status="done", error=None, claim_token=None, lease_until=None))
+                ).values(status=finished_status, error=None, claim_token=None, lease_until=None))
                 if result.rowcount:
                     db.commit()
                 else:
@@ -148,6 +153,25 @@ class Worker:
             th = threading.Thread(target=self._loop, args=(kinds,), name=f"dar-worker-{name}", daemon=True)
             th.start()
             self._threads.append(th)
+        if get_settings().notifications_enabled:
+            th = threading.Thread(target=self._notification_loop, name="dar-worker-email", daemon=True)
+            th.start()
+            self._threads.append(th)
+
+    def _notification_loop(self) -> None:
+        next_scan = 0.0
+        while not self._stop.is_set():
+            try:
+                if monotonic() >= next_scan:
+                    next_scan = monotonic() + 60
+                    with SessionLocal() as db:
+                        schedule_notifications(db)
+                claim = _claim(NOTIFICATION_KINDS)
+                if claim:
+                    run_task(*claim)
+            except Exception:
+                log.exception("email worker iteration failed")
+            self._stop.wait(get_settings().worker_poll_s)
 
     def stop(self) -> None:
         self._stop.set()

@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from ..config import Settings, get_settings
 from ..database import SessionLocal, get_db
 from ..models import LoginSession, now
+from ..services.notifications import record_verified_email
 from .deps import account_user
 
 router = APIRouter(prefix="/api/auth")
@@ -110,6 +111,7 @@ def google_callback(request: Request, code: str = "", state: str = "", db: Sessi
         return response
 
     user = account_user(db, ISSUER, subject)
+    record_verified_email(db, user.id, claims.get("email"))
     old_token = request.cookies.get(SESSION_COOKIE)
     if old_token:
         db.query(LoginSession).filter_by(token_hash=_hash(old_token)).delete()

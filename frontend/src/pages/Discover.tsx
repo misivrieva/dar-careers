@@ -1,6 +1,6 @@
 import { AnimatePresence, motion, useMotionValue, useTransform, type PanInfo } from 'framer-motion'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { api, uid } from '../api/client'
 import { Description, JobFacts, MatchWhy, ScoreRing } from '../components/JobCard'
 import { ErrorNote, Page, Pill, Spinner } from '../components/ui'
@@ -27,6 +27,7 @@ export default function Discover() {
   const [startError, setStartError] = useState<string | null>(null)
   const starting = useRef(false)
   const saving = useRef(false)
+  const [bookmarkBusy, setBookmarkBusy] = useState(false)
   const pending = useRef<{ session: number; job: number; decision: Decision; key: string } | null>(null)
 
   const session = data?.session
@@ -69,7 +70,7 @@ export default function Discover() {
       setData((d: any) => ({ ...d, session: { ...d.session, remaining: d.session.remaining.filter((x: number) => x !== job.id),
         decided: { ...d.session.decided, [job.id]: decision } } }))
       setHistory((h) => [...h, job.id])
-      if (decision === 'yes') flash(`Saved. I'm preparing a tailored CV and cover letter for ${job.employer}…`)
+      if (decision === 'yes') flash('Shortlisted. Start an application from Your jobs whenever you’re ready.')
       if (decision === 'maybe') flash('Saved for later.')
       if (decision !== 'maybe') setFbFor({ job, decision })
     } catch (e) {
@@ -79,6 +80,22 @@ export default function Discover() {
       void reload()
     }
   }, [session, reload, setData])
+
+  async function toggleSave(job: { id: number; saved?: boolean }) {
+    setBookmarkBusy(true)
+    try {
+      if (job.saved) await api.del(`/jobs/${job.id}/save`)
+      else await api.post(`/jobs/${job.id}/save`)
+      setData((value: any) => value && ({
+        ...value, jobs: value.jobs.map((role: any) => role.id === job.id ? { ...role, saved: !job.saved } : role),
+      }))
+      flash(job.saved ? 'Removed from saved roles.' : 'Saved for later.')
+    } catch (e) {
+      flash(e instanceof Error ? e.message : 'Could not update saved roles.')
+    } finally {
+      setBookmarkBusy(false)
+    }
+  }
 
   async function undo() {
     try {
@@ -139,6 +156,11 @@ export default function Discover() {
           <p className="line-clamp-3"><b>I adapted to your feedback:</b> {adaptations[adaptations.length - 1].text.replace('Adapted search strategy: ', '')}</p>
         </motion.div>
       )}
+      <div className="mb-2 flex justify-between gap-2 text-sm">
+        <Link to="/search" className="btn-ghost py-1.5">Search jobs</Link>
+        <button type="button" className="btn-soft py-1.5" aria-pressed={Boolean(current.saved)} disabled={bookmarkBusy}
+          onClick={() => void toggleSave(current)}>{current.saved ? 'Remove from saved' : 'Save role'}</button>
+      </div>
       <div className="relative min-h-[calc(100dvh-300px)]">
         <AnimatePresence>
           {queue.slice(0, 2).reverse().map((job) => (
@@ -251,7 +273,7 @@ function FeedbackSheet({ job, decision, onClose }: { job: any; decision: Decisio
 function Preparing({ run }: { run: any }) {
   const acts = run?.activity || []
   return (
-    <Page title="Working for you" kicker="Your agent is searching">
+    <Page title="Working for you" kicker="Your agent is searching" actions={<Link to="/search" className="btn-ghost shrink-0">Search jobs</Link>}>
       <div className="card p-6">
         <Spinner label={acts.length ? acts[acts.length - 1].text : 'Planning your search…'} />
         <ol className="mt-5 space-y-2.5">
@@ -282,15 +304,12 @@ function Complete({ session, onMore, onReview, onFinish, busy, empty, note }: an
             <div className="rounded-2xl bg-gold/20 p-3 text-[#5e4b22]"><div className="font-display text-2xl">{s.maybe}</div><div className="text-xs">Maybe</div></div>
             <div className="rounded-2xl bg-sage/70 p-3 text-forest"><div className="font-display text-2xl">{s.rejected}</div><div className="text-xs">Passed</div></div>
           </div>
-          <p className="mt-4 text-sm text-ink/70">
-            {s.applications_prepared} application{s.applications_prepared === 1 ? '' : 's'} prepared
-            {s.applications_generating ? ` · ${s.applications_generating} still being written` : ''}. Every decision is saved - stopping here is completely fine.
-          </p>
+          {s.interested > 0 && <p className="mt-4 text-sm text-ink/70">Your shortlist is ready to review. Start an application whenever you’re ready.</p>}
         </motion.div>
       )}
       <div className="grid gap-3 sm:grid-cols-3">
         <button className="btn-primary py-3" onClick={onMore} disabled={busy}>Discover more</button>
-        <button className="btn-soft py-3" onClick={onReview}>Review selected jobs</button>
+        <button className="btn-soft py-3" onClick={onReview}>Your jobs</button>
         <button className="btn-ghost py-3" onClick={onFinish}>Finish for now</button>
       </div>
     </Page>

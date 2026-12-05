@@ -65,7 +65,7 @@ This status is honest as of 2026-11-24. **Implemented** means the code exists. *
 ## Incomplete or not done (deliberately deferred)
 
 - **Scheduled refresh.** The task type exists, along with the opt-in flag and a tool that refuses without opt-in. There's no scheduler or settings toggle in the UI yet.
-- **Notifications.** "Applications ready" shows on the dashboard and job list (polling). There are no push or email notifications.
+- **Notifications.** "Applications ready" shows on the dashboard and job list (polling). The email worker supports optional weekly shortlists and three-day application reminders. Push notifications remain deferred.
 - **Server-sent events.** Polling is used.
 - **Authentication.** Local single-user mode only (`X-DAR-User` header scoping). Don't deploy publicly.
 - **Data retention job.** `DAR_DATA_RETENTION_DAYS` is configurable, but no automatic purge runs. Manual deletion via `DELETE /api/profile/data` works.

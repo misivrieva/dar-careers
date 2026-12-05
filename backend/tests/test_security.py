@@ -36,6 +36,7 @@ def test_cross_user_document_and_application_access(client, db, alex_cv):
     onboard(db)
     j = db.query(Job).filter_by(title="Technical Account Manager").one()
     client.post(f"/api/jobs/{j.id}/swipe", json={"decision": "yes", "idempotency_key": key()})
+    assert client.post(f"/api/jobs/{j.id}/application").status_code == 200
     drain(("generate_application",))
     app = client.get("/api/applications").json()["applications"][0]
     doc_id = app["documents"][0]["id"]
@@ -60,6 +61,7 @@ def test_document_path_outside_storage_is_refused(client, db, alex_cv):
     onboard(db)
     j = db.query(Job).filter_by(title="Technical Account Manager").one()
     client.post(f"/api/jobs/{j.id}/swipe", json={"decision": "yes", "idempotency_key": key()})
+    assert client.post(f"/api/jobs/{j.id}/application").status_code == 200
     drain(("generate_application",))
     d = db.query(Document).first()
     d.path = "/etc/hosts"

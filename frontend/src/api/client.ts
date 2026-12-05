@@ -46,6 +46,7 @@ export const api = {
   get: <T = any>(p: string, signal?: AbortSignal) => json<T>('GET', p, undefined, signal),
   post: <T = any>(p: string, b?: unknown) => json<T>('POST', p, b ?? {}),
   patch: <T = any>(p: string, b: unknown) => json<T>('PATCH', p, b),
+  put: <T = any>(p: string, b: unknown) => json<T>('PUT', p, b),
   del: <T = any>(p: string) => json<T>('DELETE', p),
   upload: <T = any>(p: string, f: File) => {
     const fd = new FormData()

@@ -80,9 +80,7 @@ def test_swipes_persist_undo_and_resume(client, db, monkeypatch):
     assert client.post("/api/decisions/undo-last").json()["undone"]
     cur3 = client.get("/api/discovery/current").json()
     assert ids[1] in cur3["session"]["remaining"]
-    # yes created an application task (not blocking discovery)
-    apps = client.get("/api/applications").json()["applications"]
-    assert len(apps) == 1 and apps[0]["prep_status"] == "pending"
+    assert client.get("/api/applications").json()["applications"] == []
 
 
 def test_maybe_and_change_decision_and_review_lists(client, db, monkeypatch):
@@ -93,10 +91,12 @@ def test_maybe_and_change_decision_and_review_lists(client, db, monkeypatch):
     client.post(f"/api/jobs/{ids[0]}/decision", json={"decision": "yes"})
     assert client.get("/api/jobs?decision=maybe").json()["jobs"] == []
     assert [j["id"] for j in client.get("/api/jobs?decision=yes&sort=salary").json()["jobs"]] == [ids[0]]
-    # changing Yes -> No cancels pending generation but keeps the record
+    started = client.post(f"/api/jobs/{ids[0]}/application").json()
+    assert started["app_status"] == "in_progress"
     client.post(f"/api/jobs/{ids[0]}/decision", json={"decision": "no"})
     app = client.get("/api/applications").json()["applications"][0]
-    assert app["prep_status"] == "cancelled"
+    assert app["prep_status"] == "pending"
+    assert app["app_status"] == "in_progress"
 
 
 def test_batch_completion_and_next_batch_excludes_reviewed(client, db, monkeypatch):
@@ -169,13 +169,38 @@ def test_top_up_fills_batch_without_relaxing_requirements(db, monkeypatch):
     assert all(matching.evaluate_eligibility(matching.job_view(db.get(Job, j)), reqs).status != "ineligible" for j in sess.job_ids)
 
 
-def test_changing_back_to_yes_queues_new_generation(client, db, monkeypatch):
+def test_application_start_is_idempotent_and_restart_is_explicit(client, db, monkeypatch):
     from app.models import BackgroundTask
 
     batch = _start_batch(client, db, monkeypatch)
     job_id = batch["session"]["remaining"][0]
-    for decision in ("yes", "no", "yes"):
-        assert client.post(f"/api/jobs/{job_id}/decision", json={"decision": decision}).status_code == 200
-
+    path = f"/api/jobs/{job_id}/application"
+    first = client.post(path).json()
+    duplicate = client.post(path).json()
+    assert first["started_at"] == duplicate["started_at"]
+    assert first["app_status"] == "in_progress"
+    app_path = f"/api/applications/{first['id']}"
+    assert client.patch(app_path, json={"app_status": "withdrawn"}).json()["prep_status"] == "cancelled"
+    assert client.post(path).json()["app_status"] == "in_progress"
     tasks = db.query(BackgroundTask).filter_by(kind="generate_application").order_by(BackgroundTask.id).all()
     assert [task.status for task in tasks] == ["cancelled", "queued"]
+
+
+def test_open_job_search_and_save_are_independent_of_decisions(client, db, monkeypatch):
+    from app.config import get_settings
+    from app.models import Application, Job
+
+    batch = _start_batch(client, db, monkeypatch)
+    job = db.get(Job, batch["session"]["remaining"][0])
+    result = client.get("/api/jobs/search", params={"q": job.title}).json()
+    assert any(card["id"] == job.id and not card["saved"] for card in result["jobs"])
+    path = f"/api/jobs/{job.id}/save"
+    assert client.post(path).json() == client.post(path).json() == {"saved": True}
+    saved = client.get("/api/jobs", params={"decision": "saved"}).json()["jobs"]
+    assert [card["id"] for card in saved] == [job.id]
+    assert client.get(f"/api/jobs/{job.id}").json()["decision"] is None
+    assert not db.query(Application).count()
+    monkeypatch.setattr(get_settings(), "local_demo_identity", True)
+    assert client.get("/api/jobs", params={"decision": "saved"}, headers={"X-DAR-User": "2"}).json()["jobs"] == []
+    assert client.delete(path).json() == {"saved": False}
+    assert client.get("/api/jobs", params={"decision": "saved"}).json()["jobs"] == []

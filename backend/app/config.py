@@ -67,6 +67,15 @@ class Settings(BaseSettings):
     def google_login(self) -> bool:
         return bool(self.google_client_id and self.google_client_secret and self.public_origin)
 
+    # Email notifications
+    resend_api_key: str | None = None
+    email_from: str | None = None
+
+    @property
+    def notifications_enabled(self) -> bool:
+        return bool(self.resend_api_key and self.email_from and self.public_origin
+                    and self.public_origin.startswith("https://") and not self.demo_mode and not self.eval_mode)
+
     # Deployment access guard (see app/security.py)
     require_auth: bool = False
     api_shared_secret: str | None = None

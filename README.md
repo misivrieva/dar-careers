@@ -2,7 +2,7 @@
 
 > **Less searching. More possibilities.** Job boards give you listings. DAR gives you a career agent.
 
-DAR Careers is a hackathon MVP in the DAR brand (MASIV group). It's built ADHD-first for UK job seekers but works for anyone. You upload a CV and have a short conversation about what you want. A bounded career agent then searches real employer job boards (Ashby and Greenhouse), filters the results against your hard requirements, ranks and explains what's left, and shows up to ten jobs you can swipe. It learns from each decision and writes tailored, fact-checked CVs and cover letters in the background. It never submits anything for you.
+DAR Careers is a hackathon MVP in the DAR brand (MASIV group). It's built ADHD-first for UK job seekers but works for anyone. You upload a CV and have a short conversation about what you want. A bounded career agent then searches real employer job boards (Ashby and Greenhouse), filters the results against your hard requirements, ranks and explains what's left, and shows up to ten jobs you can swipe. It learns from each decision and writes tailored, fact-checked CVs and cover letters after you start an application. It never submits anything for you.
 
 See [STATUS.md](STATUS.md) for the honest list of what's implemented, tested, incomplete and blocked.
 
@@ -138,7 +138,16 @@ The first sign-in creates a clean workspace. Local accounts and legacy Cloudflar
 
 `make dev` keeps loopback-only demo mode when the Google settings are empty. To test Google sign-in locally, register `http://localhost:5173/api/auth/google/callback` with Google Cloud and use `DAR_PUBLIC_ORIGIN=http://localhost:5173` in your local environment. Access the app through that exact URL.
 
-### Mobile client integration
+### Search, save and follow through
+
+- Use **Search** to browse the current catalogue by role, employer or location. **Save** bookmarks a role independently of your decisions.
+- **Yes** adds a role to Interested. **Start application** creates or resumes an application and prepares documents. Use the Applications tab to track or drop it.
+- Use **Compare** to place two roles side by side. Write or dictate into the standard notes field. **Organise my notes** creates editable suggestions. With AI consent, DAR can send the note to the configured model for that action. Without consent it uses local rules. DAR retains the original note and only remembers a suggested preference when you confirm it.
+- **Email settings** offers a weekly digest of up to five open Yes roles you have yet to apply for and a one-time reminder for an application still in progress after three days. Both settings are off by default. The recipient is the verified Google address. A skipped or dropped application, or a closed role, cannot trigger a reminder.
+
+To enable delivery, set `DAR_RESEND_API_KEY` and `DAR_EMAIL_FROM` to a Resend API key and verified sender, keep the hosted `DAR_PUBLIC_ORIGIN`, and restart `make worker`. Existing users need to sign in again for DAR to capture their verified Google address. The digest runs once per Monday 08:00 UK-time cycle. The first digest can arrive during the current cycle when the user opts in or becomes eligible.
+
+## Mobile client integration
 
 The Google login in this deployment uses a same-origin browser session. Native iOS and Android sign-in and secure token storage need their own integration. Browser clients use the same authenticated API for profile data, multipart CV uploads, and document downloads.
 

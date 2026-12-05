@@ -1,14 +1,31 @@
 import { AnimatePresence, motion } from 'framer-motion'
 import { useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { api, salaryText } from '../api/client'
 import { Description, JobFacts, MatchWhy, ScoreRing } from '../components/JobCard'
 import { APP_LABEL, Empty, ErrorNote, PREP_LABEL, Page, Pill, Spinner, prepTone } from '../components/ui'
 import { usePoll } from '../hooks/usePoll'
 
-const TABS = [{ k: 'interested', d: 'yes', l: 'Interested' }, { k: 'maybe', d: 'maybe', l: 'Maybe' }, { k: 'passed', d: 'no', l: 'Passed' }]
+const TABS = [
+  { k: 'interested', d: 'yes', l: 'Interested' },
+  { k: 'saved', d: 'saved', l: 'Saved' },
+  { k: 'applications', d: 'applications', l: 'Applications' },
+  { k: 'maybe', d: 'maybe', l: 'Maybe' },
+  { k: 'passed', d: 'no', l: 'Passed' },
+]
 
 export default function JobReview() {
+  const [sp] = useSearchParams()
+  const jobId = Number(sp.get('job'))
+  if (Number.isSafeInteger(jobId) && jobId > 0) {
+    return <Page title="Role details" actions={<Link to="/jobs" className="btn-ghost shrink-0">Your jobs</Link>}>
+      <div className="card"><JobDetail key={jobId} jobId={jobId} standalone /></div>
+    </Page>
+  }
+  return <JobLists />
+}
+
+function JobLists() {
   const [sp, setSp] = useSearchParams()
   const tab = TABS.find((t) => t.k === sp.get('tab')) ?? TABS[0]
   const [sort, setSort] = useState('relevance')
@@ -17,20 +34,27 @@ export default function JobReview() {
   const [open, setOpen] = useState<number | null>(null)
 
   return (
-    <Page title="Your jobs" kicker="Review at your own pace">
+    <Page title="Your jobs">
+      <div className="mb-4 flex flex-wrap gap-2">
+        <Link to="/search" className="btn-soft">Search jobs</Link>
+        <Link to="/compare" className="btn-ghost">Compare roles</Link>
+        <Link to="/preferences#email" className="btn-ghost">Email preferences</Link>
+      </div>
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <div role="tablist" className="flex rounded-full bg-sage/60 p-1">
+        <div role="group" aria-label="Filter jobs" className="flex flex-wrap gap-0.5 rounded-2xl bg-sage/60 p-1">
           {TABS.map((t) => (
-            <button key={t.k} role="tab" aria-selected={t.k === tab.k} onClick={() => { setSp({ tab: t.k }); setOpen(null) }}
-              className={`rounded-full px-4 py-1.5 text-sm font-medium transition ${t.k === tab.k ? 'bg-white text-forest shadow-sm' : 'text-forest/70'}`}>{t.l}</button>
+            <button key={t.k} aria-pressed={t.k === tab.k} onClick={() => { setSp({ tab: t.k }); setOpen(null) }}
+              className={`rounded-full px-3 py-1.5 text-sm font-medium transition ${t.k === tab.k ? 'bg-white text-forest shadow-sm' : 'text-forest/70'}`}>{t.l}</button>
           ))}
         </div>
         <select aria-label="Sort" value={sort} onChange={(e) => setSort(e.target.value)} className="rounded-full border border-sage bg-white px-3 py-1.5 text-sm">
-          <option value="relevance">Relevance</option><option value="salary">Salary</option><option value="date">Newest decision</option>
+          <option value="relevance">Relevance</option><option value="salary">Salary</option><option value="date">Newest</option>
         </select>
       </div>
       {error && <><ErrorNote>{error}</ErrorNote><button className="btn-ghost" onClick={() => void reload()}>Retry</button></>}
-      {!data && error ? null : !data ? <Spinner label="Loading…" /> : data.jobs.length === 0 ? <Empty title="Nothing here yet">Jobs you mark in discovery appear here.</Empty> : (
+      {!data && error ? null : !data ? <Spinner label="Loading…" /> : data.jobs.length === 0 ? <Empty title="Nothing here yet">{tab.d === 'saved' ? 'Save roles from search or discovery to come back to them later.'
+        : tab.d === 'applications' ? 'Applications appear here after you start them.'
+        : 'Jobs you mark in discovery appear here.'}</Empty> : (
         <ul className="space-y-3">
           {data.jobs.map((j: any) => (
             <li key={j.id} className="card overflow-hidden">
@@ -56,49 +80,75 @@ export default function JobReview() {
   )
 }
 
-function JobDetail({ jobId, onChange }: { jobId: number; onChange: () => void }) {
+function JobDetail({ jobId, onChange, standalone = false }: { jobId: number; onChange?: () => void; standalone?: boolean }) {
   const { data: job, error, reload } = usePoll<any>((signal) => api.get(`/jobs/${jobId}`, signal), 2500,
     (d) => ['pending', 'generating'].includes(d?.application?.prep_status), String(jobId))
   const [comment, setComment] = useState<string | null>(null)
   const [err, setErr] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
   if (!job && error) return <div className="p-4"><ErrorNote>{error}</ErrorNote>
     <button className="btn-ghost" onClick={() => void reload()}>Retry</button></div>
   if (!job) return <div className="p-4"><Spinner /></div>
   const app = job.application
-  async function change(decision: string) {
-    try { await api.post(`/jobs/${jobId}/decision`, { decision }); await reload(); onChange() } catch (e: any) { setErr(e.message) }
+  const canStart = job.lifecycle === 'open' && job.active && (
+    !app || app.app_status === 'withdrawn' || (app.app_status === 'not_applied' && !app.started_at)
+  )
+  async function update(action: () => Promise<unknown>) {
+    setErr(null)
+    setBusy(true)
+    try {
+      await action()
+      await reload()
+      onChange?.()
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Could not update this role.')
+    } finally {
+      setBusy(false)
+    }
   }
-  async function saveComment() {
+  const change = (decision: string) => update(() => api.post(`/jobs/${jobId}/decision`, { decision }))
+  const toggleSave = () => update(() => job.saved ? api.del(`/jobs/${jobId}/save`) : api.post(`/jobs/${jobId}/save`))
+  const start = () => update(() => api.post(`/jobs/${jobId}/application`))
+  const saveComment = () => update(async () => {
     await api.post(`/jobs/${jobId}/feedback`, { reasons: job.feedback?.reasons ?? [], comment })
-    setComment(null); reload()
-  }
+    setComment(null)
+  })
   return (
     <div className="space-y-4 p-4">
+      {standalone && <div><p className="text-sm font-medium text-gold">{job.employer}</p><h2 className="text-2xl">{job.title}</h2></div>}
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="button" className="btn-soft" aria-pressed={Boolean(job.saved)} disabled={busy} onClick={toggleSave}>{job.saved ? 'Remove from saved' : 'Save role'}</button>
+        <Link className="btn-ghost" to={`/compare?left=${jobId}`}>Compare or take notes</Link>
+        {canStart && (
+          <button type="button" className="btn-primary" disabled={busy} onClick={start}>{app?.app_status === 'withdrawn' ? 'Restart application' : 'Start application'}</button>
+        )}
+      </div>
+      {canStart && <p className="text-xs text-ink/65">Start to track this application. DAR uses your uploaded CV to prepare drafts.</p>}
       <JobFacts job={job} />
       <MatchWhy job={job} />
       <Description job={job} />
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-xs text-ink/55">Your decision:</span>
         {(['yes', 'maybe', 'no'] as const).map((d) => (
-          <button key={d} onClick={() => change(d)} aria-pressed={job.decision === d}
+          <button key={d} disabled={busy} onClick={() => change(d)} aria-pressed={job.decision === d}
             className={`chip ${job.decision === d ? 'border-forest bg-forest text-ivory' : 'border-sage bg-white text-forest'}`}>{d === 'yes' ? 'Interested' : d === 'maybe' ? 'Maybe' : 'Pass'}</button>
         ))}
       </div>
       <div>
         {comment === null ? (
-          <button className="text-sm text-forest underline" onClick={() => setComment(job.feedback?.comment ?? '')}>{job.feedback?.comment ? `Note: “${job.feedback.comment}” (edit)` : 'Add a note'}</button>
+          <button className="text-sm text-forest underline" onClick={() => setComment(job.feedback?.comment ?? '')}>{job.feedback?.comment ? `Decision feedback: “${job.feedback.comment}” (edit)` : 'Add decision feedback'}</button>
         ) : (
           <div className="flex gap-2"><input autoFocus value={comment} onChange={(e) => setComment(e.target.value)} className="flex-1 rounded-full border border-sage px-4 py-2 text-sm" />
-            <button className="btn-primary py-2" onClick={saveComment}>Save</button></div>
+            <button className="btn-primary py-2" disabled={busy} onClick={saveComment}>Save</button></div>
         )}
       </div>
-      {app && <ApplicationPanel app={app} job={job} onChange={reload} />}
+      {app && <ApplicationPanel app={app} job={job} busy={busy} update={update} />}
       {err && <ErrorNote>{err}</ErrorNote>}
     </div>
   )
 }
 
-function ApplicationPanel({ app, job, onChange }: { app: any; job: any; onChange: () => void }) {
+function ApplicationPanel({ app, job, busy, update }: { app: any; job: any; busy: boolean; update: (action: () => Promise<unknown>) => Promise<void> }) {
   const [view, setView] = useState<'cv' | 'cover_letter' | null>(null)
   const [downloadError, setDownloadError] = useState<string | null>(null)
   async function download(path: string, filename: string) {
@@ -150,12 +200,12 @@ function ApplicationPanel({ app, job, onChange }: { app: any; job: any; onChange
       </>)}
       <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-sage/70 pt-3">
         <label className="text-xs text-ink/55" htmlFor={`st-${app.id}`}>Application status</label>
-        <select id={`st-${app.id}`} value={app.app_status} onChange={async (e) => { await api.patch(`/applications/${app.id}`, { app_status: e.target.value }); onChange() }}
+        <select id={`st-${app.id}`} value={app.app_status} disabled={busy} onChange={(e) => void update(() => api.patch(`/applications/${app.id}`, { app_status: e.target.value }))}
           className="rounded-full border border-sage bg-white px-3 py-1.5 text-sm">
-          {Object.entries(APP_LABEL).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+          {Object.entries(APP_LABEL).filter(([k]) => k === app.app_status || !['not_applied', 'in_progress'].includes(k)).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
         </select>
         {['ready_for_review', 'needs_correction', 'failed', 'cancelled'].includes(app.prep_status) &&
-          <button className="btn-ghost py-1.5 text-sm" onClick={async () => { await api.post(`/applications/${app.id}/regenerate`); onChange() }}>{app.prep_status === 'failed' ? 'Retry' : 'Regenerate'}</button>}
+          <button className="btn-ghost py-1.5 text-sm" disabled={busy} onClick={() => void update(() => api.post(`/applications/${app.id}/regenerate`))}>{app.prep_status === 'failed' ? 'Retry' : 'Regenerate'}</button>}
         {job.application_url && <a className="btn-ghost py-1.5 text-sm" href={job.application_url} target="_blank" rel="noopener noreferrer">Apply on employer site ↗</a>}
       </div>
       <p className="mt-2 text-[11px] text-ink/45">DAR never submits applications for you.</p>

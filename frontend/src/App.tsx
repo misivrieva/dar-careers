@@ -4,12 +4,14 @@ import { api, ApiError } from './api/client'
 import { ErrorNote, Spinner } from './components/ui'
 import AgentActivity from './pages/AgentActivity'
 import AgentLab from './pages/AgentLab'
+import Compare from './pages/Compare'
 import Dashboard from './pages/Dashboard'
 import Discover from './pages/Discover'
 import JobReview from './pages/JobReview'
 import Onboarding from './pages/Onboarding'
 import Preferences from './pages/Preferences'
 import ProfileReview from './pages/ProfileReview'
+import Search from './pages/Search'
 
 type Status = { llm_available: boolean; llm_provider: string; generation_model: string; eval_model: string; demo_mode: boolean; onboarding_stage: string; llm_consent: boolean; google_login: boolean }
 const StatusCtx = createContext<{ status: Status | null; refresh: () => Promise<void> }>({ status: null, refresh: async () => {} })
@@ -64,7 +66,7 @@ export default function App() {
   if (!status) return <div className="grid h-full place-items-center"><Spinner label="Opening DAR…" /></div>
   const stage = status.onboarding_stage
   const onboardingRoute = stage === 'review' ? '/review' : '/onboarding'
-  const gated = stage !== 'done' && !['/onboarding', '/review', '/lab'].includes(loc.pathname)
+  const gated = stage !== 'done' && !['/onboarding', '/review', '/lab', '/search', '/jobs', '/compare', '/preferences'].includes(loc.pathname)
   return (
     <StatusCtx.Provider value={{ status, refresh }}>
       <div className="min-h-full">
@@ -84,6 +86,8 @@ export default function App() {
             <Route path="/review" element={<ProfileReview />} />
             <Route path="/discover" element={<Discover />} />
             <Route path="/jobs" element={<JobReview />} />
+            <Route path="/search" element={<Search />} />
+            <Route path="/compare" element={<Compare />} />
             <Route path="/preferences" element={<Preferences />} />
             <Route path="/activity" element={<AgentActivity />} />
             <Route path="/lab" element={<AgentLab />} />
@@ -107,6 +111,7 @@ function TopBar({ status, onSignOut }: { status: Status; onSignOut: () => void }
         <div className="flex items-center gap-3 text-xs text-ink/60">
           <span title={status.llm_available ? `Generation: ${status.generation_model}` : 'No AI key configured'}
             className="hidden sm:inline">{status.llm_available ? (status.llm_consent ? 'AI agent on' : 'AI off (no consent)') : 'Rule-based mode'}</span>
+          {status.onboarding_stage !== 'done' && <NavLink to="/search" className="rounded-full px-2 py-1 hover:bg-sage/60">Search jobs</NavLink>}
           <NavLink to="/lab" className="rounded-full px-2 py-1 hover:bg-sage/60">Lab</NavLink>
           {status.google_login && <button type="button" onClick={onSignOut} className="rounded-full px-2 py-1 hover:bg-sage/60">Sign out</button>}
         </div>

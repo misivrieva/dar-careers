@@ -1,18 +1,21 @@
-import { Link } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { Link, useLocation } from 'react-router-dom'
 import { api } from '../api/client'
-import { Empty, Page, Pill, Spinner } from '../components/ui'
+import { Empty, ErrorNote, Page, Pill, Spinner } from '../components/ui'
 import { usePoll } from '../hooks/usePoll'
 
 const label = (a: string) => a.replace('role_family:', '').replace('employer:', 'employer ').replace(/_/g, ' ')
 
 export default function Preferences() {
   const { data, reload } = usePoll<any>(() => api.get('/preferences'), 0, () => false)
-  if (!data) return <Page title="What I've learned"><Spinner label="Loading…" /></Page>
+  if (!data) return <Page title="Preferences"><EmailSettings /><Spinner label="Loading learning preferences…" /></Page>
   const inferred = data.preferences.filter((p: any) => p.kind === 'inferred' && p.status !== 'superseded')
   const act = async (id: number, action: string, apply = false) => { await api.patch(`/preferences/${id}`, { action, apply_to_requirement: apply }); reload() }
   const req = data.requirements
+  const remembered: string[] = data.preferences.find((p: any) => p.attribute === 'role_comparison_preferences')?.value ?? []
   return (
-    <Page title="What I've learned" kicker="Preferences & learning">
+    <Page title="Preferences">
+      <EmailSettings />
       <section className="card mb-5 p-5">
         <div className="flex items-baseline justify-between"><h2 className="text-xl">Your hard requirements</h2><Link to="/review" className="text-sm underline">Edit</Link></div>
         <p className="mt-1 text-xs text-ink/55">Only you can change these. I never relax them to find more matches.</p>
@@ -25,6 +28,8 @@ export default function Preferences() {
           {(req.deal_breakers?.keywords || []).map((k: string) => <Pill key={k} tone="forest">Not: {k}</Pill>)}
         </div>
       </section>
+
+      {!!remembered.length && <RememberedPreferences values={remembered} reload={reload} />}
 
       <section className="mb-5">
         <h2 className="mb-1 text-xl">Hypotheses from your decisions</h2>
@@ -79,4 +84,89 @@ export default function Preferences() {
       </section>
     </Page>
   )
+}
+
+
+type NotificationSettings = { weekly_digest: boolean; application_reminders: boolean; email_available: boolean }
+
+function EmailSettings() {
+  const { hash } = useLocation()
+  const { data, error, setData, reload } = usePoll<NotificationSettings>(
+    (signal) => api.get('/notifications/settings', signal), 0, () => false,
+  )
+  const [busy, setBusy] = useState(false)
+  const [saveError, setSaveError] = useState('')
+  const [saved, setSaved] = useState(false)
+
+  useEffect(() => {
+    if (hash === '#email') document.getElementById('email')?.scrollIntoView({ block: 'start' })
+  }, [hash])
+
+  async function toggle(option: 'weekly_digest' | 'application_reminders', checked: boolean) {
+    setBusy(true)
+    setSaveError('')
+    setSaved(false)
+    try {
+      setData(await api.patch<NotificationSettings>('/notifications/settings', { [option]: checked }))
+      setSaved(true)
+    } catch (e) {
+      setSaveError(e instanceof Error ? e.message : 'Could not update your email preferences.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return <section id="email" className="card mb-5 scroll-mt-20 space-y-3 p-5">
+    <h2 className="text-xl">Email preferences</h2>
+    {error && <><ErrorNote>{error}</ErrorNote><button className="btn-ghost" onClick={() => void reload()}>Retry</button></>}
+    {!data && !error && <Spinner label="Loading email preferences…" />}
+    {data && <>
+      {!data.email_available && <p className="text-sm text-ink/65">Email is unavailable for this account right now. Delivery requires a verified email address and an enabled email service.</p>}
+      <label className="flex items-start gap-3 rounded-xl border border-sage p-3">
+        <input type="checkbox" className="mt-1 size-4 accent-forest" checked={data.weekly_digest}
+          disabled={busy || (!data.email_available && !data.weekly_digest)} onChange={(e) => void toggle('weekly_digest', e.target.checked)} />
+        <span><span className="block text-sm font-medium text-forest">Weekly shortlist</span>
+          <span className="block text-sm text-ink/70">Up to five open roles you marked Interested and haven’t applied for.</span></span>
+      </label>
+      <label className="flex items-start gap-3 rounded-xl border border-sage p-3">
+        <input type="checkbox" className="mt-1 size-4 accent-forest" checked={data.application_reminders}
+          disabled={busy || (!data.email_available && !data.application_reminders)} onChange={(e) => void toggle('application_reminders', e.target.checked)} />
+        <span><span className="block text-sm font-medium text-forest">Application reminders</span>
+          <span className="block text-sm text-ink/70">One reminder for each application still in progress three days after you start it.</span></span>
+      </label>
+    </>}
+    {saveError && <ErrorNote>{saveError}</ErrorNote>}
+    {saved && <p role="status" className="text-sm text-fern">Email preferences saved.</p>}
+  </section>
+}
+
+
+function RememberedPreferences({ values, reload }: { values: string[]; reload: () => Promise<unknown> }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  async function forget(preference: string) {
+    setBusy(true)
+    setError('')
+    try {
+      await api.post('/jobs/compare/forget', { preference })
+      await reload()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not remove this preference.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return <section className="card mb-5 space-y-2 p-5">
+    <h2 className="text-xl">Remembered from role notes</h2>
+    <ul className="divide-y divide-sage/60 text-sm">
+      {values.map((value) => <li className="flex justify-between gap-3 py-2" key={value}>
+        <span className="min-w-0 break-words">{value}</span>
+        <button type="button" className="shrink-0 text-forest underline" disabled={busy}
+          onClick={() => void forget(value)} aria-label={`Forget: ${value}`}>Forget</button>
+      </li>)}
+    </ul>
+    {error && <ErrorNote>{error}</ErrorNote>}
+  </section>
 }

@@ -466,13 +466,13 @@ def _update_strategy(ctx: RunContext, a: StrategyArgs) -> dict:
 
 
 # =============================================================== application tools
-@tool("enqueue_application_generation", "Queue tailored CV and cover letter preparation for a job the USER marked Yes.", JobIdArgs, "application")
+@tool("enqueue_application_generation", "Queue tailored CV and cover letter preparation for an application the user explicitly started.", JobIdArgs, "application")
 def _enqueue(ctx: RunContext, a: JobIdArgs) -> dict:
     from ..services.applications import enqueue
 
-    yes = ctx.db.query(Swipe).filter_by(user_id=ctx.user.id, job_id=a.job_id, decision="yes", undone=False, superseded=False).first()
-    if not yes:
-        raise ToolRejected("applications are only prepared for jobs the user marked Yes")
+    app = ctx.db.query(Application).filter_by(user_id=ctx.user.id, job_id=a.job_id, app_status="in_progress").one_or_none()
+    if not app or not app.started_at:
+        raise ToolRejected("the user must explicitly start an application before preparing documents")
     app = enqueue(ctx.db, ctx.user.id, a.job_id)
     return {"application_id": app.id, "prep_status": app.prep_status}
 

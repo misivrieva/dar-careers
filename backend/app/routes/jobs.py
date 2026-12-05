@@ -5,18 +5,20 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse, Response
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from ..agents.orchestrator import learn_from_decision
 from ..config import get_settings
 from ..database import get_db
-from ..models import AgentRun, Application, DiscoverySession, Document, Feedback, Job, JobMatch, Swipe, User, now
+from ..models import AgentRun, Application, DiscoverySession, Document, Feedback, Job, JobMatch, SavedJob, Swipe, User, now
 from ..schemas import ApplicationPatch, DecisionChange, FeedbackIn, SwipeIn
 from ..services import applications as appsvc
 from ..services import document_generator as dg
+from ..services.catalogue import discoverable_jobs_query
 from ..services.discovery import session_progress
 from ..workers.tasks import enqueue_task
-from .deps import current_user, job_card
+from .deps import current_user, job_card, lock_account_write
 
 router = APIRouter(prefix="/api")
 
@@ -27,7 +29,8 @@ def _session_payload(db: Session, s: DiscoverySession | None, user_id: int) -> d
         return {"session": None}
     prog = session_progress(db, s)
     run = db.get(AgentRun, s.agent_run_id) if s.agent_run_id else None
-    jobs = [job_card(db, db.get(Job, jid), user_id, full=True) for jid in s.job_ids]
+    saved = _saved_ids(db, user_id, s.job_ids)
+    jobs = [{**job_card(db, db.get(Job, jid), user_id, full=True), "saved": jid in saved} for jid in s.job_ids]
     apps = {a.job_id: a.prep_status for a in db.query(Application).filter(Application.user_id == user_id,
                                                                           Application.job_id.in_(s.job_ids or [-1]))}
     summary = {
@@ -124,10 +127,6 @@ def _record(db: Session, user: User, job: Job, decision: str, key: str, session_
     db.add(sw)
     if prev:
         prev.superseded = True
-    if decision == "yes":
-        appsvc.enqueue(db, user.id, job.id)  # right swipe enqueues preparation; discovery isn't blocked
-    elif prev and prev.decision == "yes":
-        appsvc.cancel(db, user.id, job.id)  # generated documents are kept
     db.flush()
     return sw
 
@@ -194,10 +193,6 @@ def undo(job_id: int, user: User = Depends(current_user), db: Session = Depends(
                                   Swipe.undone.is_(False)).order_by(Swipe.id.desc()).first()
     if prev:
         prev.superseded = False
-    if sw.decision == "yes" and not (prev and prev.decision == "yes"):
-        appsvc.cancel(db, user.id, job_id)
-    elif prev and prev.decision == "yes" and sw.decision != "yes":
-        appsvc.enqueue(db, user.id, job_id)
     if sw.session_id:
         s = db.get(DiscoverySession, sw.session_id)
         if s and s.status == "completed":
@@ -221,6 +216,63 @@ def change_decision(job_id: int, body: DecisionChange, user: User = Depends(curr
 
 
 # ----------------------------------------------------------------------- job review
+@router.get("/jobs/search")
+def search_jobs(q: str = Query("", max_length=150), limit: int = Query(30, ge=1, le=60),
+                offset: int = Query(0, ge=0), user: User = Depends(current_user), db: Session = Depends(get_db)):
+    statement = discoverable_jobs_query()
+    for term in q.split():
+        statement = statement.where(or_(Job.title.icontains(term, autoescape=True),
+                                        Job.employer_name.icontains(term, autoescape=True),
+                                        Job.location_raw.icontains(term, autoescape=True)))
+    jobs = db.scalars(statement.order_by(Job.published_at.desc().nulls_last(), Job.id.desc())
+                      .offset(offset).limit(limit + 1)).all()
+    saved = _saved_ids(db, user.id, [job.id for job in jobs])
+    return {"jobs": [{**job_card(db, job, user.id), "saved": job.id in saved} for job in jobs[:limit]],
+            "next_offset": offset + limit if len(jobs) > limit else None}
+
+
+def _saved_ids(db: Session, user_id: int, job_ids: list[int] | None = None) -> set[int]:
+    query = db.query(SavedJob.job_id).filter_by(user_id=user_id)
+    if job_ids is not None:
+        query = query.filter(SavedJob.job_id.in_(job_ids))
+    return {job_id for (job_id,) in query}
+
+
+@router.post("/jobs/{job_id}/save")
+def save_job(job_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    lock_account_write(db, user.id)
+    _get_job(db, job_id)
+    if not db.get(SavedJob, (user.id, job_id)):
+        db.add(SavedJob(user_id=user.id, job_id=job_id))
+    db.commit()
+    return {"saved": True}
+
+
+@router.delete("/jobs/{job_id}/save")
+def unsave_job(job_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    lock_account_write(db, user.id)
+    db.query(SavedJob).filter_by(user_id=user.id, job_id=job_id).delete()
+    db.commit()
+    return {"saved": False}
+
+
+@router.post("/jobs/{job_id}/application")
+def start_application(job_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    lock_account_write(db, user.id)
+    job = _get_job(db, job_id)
+    if not job.active or job.lifecycle != "open":
+        raise HTTPException(409, "This role is no longer open.")
+    app = db.query(Application).filter_by(user_id=user.id, job_id=job_id).one_or_none()
+    if app and app.app_status not in ("not_applied", "in_progress", "withdrawn"):
+        return _app_payload(db, app, job)
+    if not app or not app.started_at or app.app_status != "in_progress":
+        app = appsvc.enqueue(db, user.id, job_id)
+        app.started_at = now()
+        app.app_status = "in_progress"
+    db.commit()
+    return _app_payload(db, app, job)
+
+
 @router.get("/jobs/{job_id}")
 def get_job(job_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
     job = _get_job(db, job_id)
@@ -228,22 +280,32 @@ def get_job(job_id: int, user: User = Depends(current_user), db: Session = Depen
     sw = db.query(Swipe).filter_by(user_id=user.id, job_id=job_id, undone=False, superseded=False).order_by(Swipe.id.desc()).first()
     fb = db.query(Feedback).filter_by(user_id=user.id, job_id=job_id).one_or_none()
     app = db.query(Application).filter_by(user_id=user.id, job_id=job_id).one_or_none()
-    card.update(decision=sw.decision if sw else None, feedback={"reasons": fb.reasons, "comment": fb.comment} if fb else None,
+    card.update(saved=db.get(SavedJob, (user.id, job_id)) is not None, decision=sw.decision if sw else None, feedback={"reasons": fb.reasons, "comment": fb.comment} if fb else None,
                 application=_app_payload(db, app, job) if app else None)
     return card
 
 
 @router.get("/jobs")
-def list_jobs(decision: str = Query("yes", pattern="^(yes|no|maybe)$"), sort: str = Query("relevance", pattern="^(relevance|salary|date)$"),
+def list_jobs(decision: str = Query("yes", pattern="^(yes|no|maybe|saved|applications)$"), sort: str = Query("relevance", pattern="^(relevance|salary|date)$"),
               user: User = Depends(current_user), db: Session = Depends(get_db)):
-    rows = (db.query(Swipe, Job).join(Job, Job.id == Swipe.job_id)
-            .filter(Swipe.user_id == user.id, Swipe.decision == decision, Swipe.undone.is_(False), Swipe.superseded.is_(False)).all())
+    if decision == "saved":
+        rows = (db.query(SavedJob.created_at, Job).join(Job, Job.id == SavedJob.job_id)
+                .filter(SavedJob.user_id == user.id).all())
+    elif decision == "applications":
+        rows = (db.query(Application.updated_at, Job).join(Job, Job.id == Application.job_id)
+                .filter(Application.user_id == user.id).all())
+    else:
+        rows = (db.query(Swipe.created_at, Job).join(Job, Job.id == Swipe.job_id)
+                .filter(Swipe.user_id == user.id, Swipe.decision == decision, Swipe.undone.is_(False),
+                        Swipe.superseded.is_(False)).all())
+    saved = _saved_ids(db, user.id, [job.id for _, job in rows])
     fbs = {f.job_id: f for f in db.query(Feedback).filter_by(user_id=user.id)}
     apps = {a.job_id: a for a in db.query(Application).filter_by(user_id=user.id)}
     out = []
-    for s, j in rows:
+    for event_at, j in rows:
         c = job_card(db, j, user.id)
-        c["decided_at"] = s.created_at.isoformat()
+        c["saved"] = j.id in saved
+        c["decided_at"] = event_at.isoformat()
         c["feedback"] = {"reasons": fbs[j.id].reasons, "comment": fbs[j.id].comment} if j.id in fbs else None
         c["application"] = _app_payload(db, apps[j.id], j) if j.id in apps else None
         out.append(c)
@@ -258,6 +320,7 @@ def list_jobs(decision: str = Query("yes", pattern="^(yes|no|maybe)$"), sort: st
 def _app_payload(db: Session, app: Application, job: Job) -> dict:
     docs = appsvc.latest_documents(db, app)
     return {"id": app.id, "job_id": app.job_id, "prep_status": app.prep_status, "app_status": app.app_status, "comment": app.comment,
+            "started_at": app.started_at.isoformat() + "Z" if app.started_at else None,
             "version": app.version, "generator": app.generator, "error": app.error, "validation": app.validation,
             "requirement_map": app.requirement_map, "updated_at": app.updated_at.isoformat(),
             "folder": _rel_folder(app.folder),
@@ -293,9 +356,14 @@ def _own_app(db: Session, app_id: int, user: User) -> Application:
 
 @router.patch("/applications/{app_id}")
 def patch_application(app_id: int, body: ApplicationPatch, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    lock_account_write(db, user.id)
     a = _own_app(db, app_id, user)
+    if body.app_status == "in_progress" and a.app_status != "in_progress":
+        raise HTTPException(409, "Use Start application to start or resume an application.")
     if body.app_status:
         a.app_status = body.app_status  # manual tracking only; DAR never submits applications
+        if body.app_status == "withdrawn":
+            appsvc.cancel(db, user.id, a.job_id)
     if body.comment is not None:
         a.comment = body.comment
     db.commit()
@@ -304,7 +372,10 @@ def patch_application(app_id: int, body: ApplicationPatch, user: User = Depends(
 
 @router.post("/applications/{app_id}/regenerate")
 def regenerate(app_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    lock_account_write(db, user.id)
     a = _own_app(db, app_id, user)
+    if a.app_status == "withdrawn":
+        raise HTTPException(409, "Resume this application before preparing drafts.")
     appsvc.enqueue(db, user.id, a.job_id, force=True)
     db.commit()
     return _app_payload(db, a, db.get(Job, a.job_id))

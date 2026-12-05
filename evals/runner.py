@@ -836,6 +836,7 @@ def build_report(ctx: Ctx, started: float) -> dict:
     from app.agents.orchestrator import PROMPT_VERSION as AGENT_PV
     from app.services.applications import PROMPT_VERSION as APP_PV
     from app.services.cv_parser import PROMPT_VERSION as CV_PV
+    from app.services.role_notes import PROMPT_VERSION as NOTES_PV
     from app.services.semantic import PROMPT_VERSION as SEM_PV
     from app.services.validation import PROMPT_VERSION as VAL_PV
 
@@ -872,7 +873,8 @@ def build_report(ctx: Ctx, started: float) -> dict:
         "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"), "git_commit": git_commit(),
         "model": ctx.s.generation_model if ctx.mode == "live" else "none (offline deterministic)",
         "judge_model": ctx.s.eval_model if ctx.mode == "live" else "none",
-        "llm_provider": ctx.s.llm_provider, "prompt_versions": {"agent": AGENT_PV, "application": APP_PV, "cv": CV_PV, "semantic": SEM_PV, "validation": VAL_PV},
+        "llm_provider": ctx.s.llm_provider, "prompt_versions": {"agent": AGENT_PV, "application": APP_PV, "cv": CV_PV, "semantic": SEM_PV, "validation": VAL_PV,
+                                                                   "role_notes": NOTES_PV},
         "model_config": {"temperature": 0.2, "seed": "not supported/not set"}, "dataset_version": DATASET_VERSION,
         "repetitions": ctx.repetitions if ctx.mode == "live" else 1, "totals": tot, "categories": cats, "critical_scenarios": groups,
         "metrics": ctx.metrics, "quality_gates": gates,

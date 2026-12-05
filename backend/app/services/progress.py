@@ -17,7 +17,7 @@ def counts(db: Session, user_id: int) -> dict:
         "applications_needing_correction": sum(1 for a in apps if a.prep_status == "needs_correction"),
         "applications_in_progress": sum(1 for a in apps if a.prep_status in ("pending", "generating")),
         "applications_failed": sum(1 for a in apps if a.prep_status == "failed"),
-        "applied": sum(1 for a in apps if a.app_status != "not_applied"),
+        "applied": sum(1 for a in apps if a.app_status in ("applied", "interviewing", "rejected", "offer_received")),
     }
 
 
@@ -36,7 +36,7 @@ def next_action(db: Session, user: User) -> dict:
     if q:
         return {"action": "answer_question", "label": q.question, "route": "/preferences"}
     if c["applications_ready"]:
-        return {"action": "review_applications", "label": f"Review {c['applications_ready']} prepared application(s)", "route": "/jobs?tab=interested"}
+        return {"action": "review_applications", "label": f"Review {c['applications_ready']} prepared application(s)", "route": "/jobs?tab=applications"}
     if c["maybe"]:
         return {"action": "revisit_maybes", "label": f"Revisit {c['maybe']} job(s) you marked Maybe", "route": "/jobs?tab=maybe"}
     return {"action": "discover", "label": "Discover new opportunities", "route": "/discover"}
