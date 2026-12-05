@@ -24,7 +24,7 @@ def status(user: User = Depends(current_user)):
     s = get_settings()
     return {"llm_available": s.llm_available, "llm_provider": s.llm_provider, "generation_model": s.generation_model,
             "eval_model": s.eval_model, "demo_mode": s.demo_mode, "user_id": user.id, "onboarding_stage": user.onboarding_stage,
-            "llm_consent": user.llm_consent}
+            "llm_consent": user.llm_consent, "google_login": s.google_login}
 
 
 @router.post("/consent")

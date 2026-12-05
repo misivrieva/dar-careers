@@ -58,6 +58,15 @@ class Settings(BaseSettings):
     worker_poll_s: float = 1.5
     upload_max_bytes: int = 5_000_000
 
+    # Google OpenID Connect
+    google_client_id: str | None = None
+    google_client_secret: str | None = None
+    public_origin: str | None = None
+
+    @property
+    def google_login(self) -> bool:
+        return bool(self.google_client_id and self.google_client_secret and self.public_origin)
+
     # Deployment access guard (see app/security.py)
     require_auth: bool = False
     api_shared_secret: str | None = None

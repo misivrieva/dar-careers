@@ -13,7 +13,10 @@ from ..security import _is_local_direct
 
 def current_user(request: Request, db: Session = Depends(get_db)) -> User:
     identity = getattr(request.state, "identity", None)
-    user = _resolve_user(request, db, identity)
+    google_user_id = getattr(request.state, "google_user_id", None)
+    user = db.get(User, google_user_id) if google_user_id else _resolve_user(request, db, identity)
+    if user is None:
+        raise HTTPException(401, "Sign in to DAR Careers")
     if user.deleting_data and request.url.path not in {"/api/status", "/api/profile", "/api/profile/data"}:
         raise HTTPException(409, "Finish deleting your data from the profile screen.")
     return user
@@ -21,29 +24,10 @@ def current_user(request: Request, db: Session = Depends(get_db)) -> User:
 
 def _resolve_user(request: Request, db: Session, identity: tuple[str, str] | None) -> User:
     if identity:
-        account = db.get(AccountIdentity, identity)
-        if account is None:
-            try:
-                with db.begin_nested():
-                    # Reserve the historical local account before allocating authenticated accounts.
-                    if db.get(User, 1) is None:
-                        db.add(User(id=1))
-                        db.flush()
-                    user = User()
-                    db.add(user)
-                    db.flush()
-                    account = AccountIdentity(issuer=identity[0], subject=identity[1], user_id=user.id)
-                    db.add(account)
-                db.commit()
-            except IntegrityError:
-                db.rollback()
-                account = db.get(AccountIdentity, identity)
-                if account is None:
-                    raise
-        return db.get(User, account.user_id)
+        return account_user(db, *identity)
 
     settings = get_settings()
-    if settings.require_auth or settings.cf_access_aud or not _is_local_direct(request):
+    if settings.require_auth or settings.google_login or settings.cf_access_aud or not _is_local_direct(request):
         raise HTTPException(401, "Sign in to DAR Careers")
     uid = 1
     if settings.local_demo_identity and _is_local_direct(request):
@@ -67,6 +51,29 @@ def _resolve_user(request: Request, db: Session, identity: tuple[str, str] | Non
             if user is None:
                 raise
     return user
+
+
+def account_user(db: Session, issuer: str, subject: str) -> User:
+    account = db.get(AccountIdentity, (issuer, subject))
+    if account is None:
+        try:
+            with db.begin_nested():
+                # Reserve the historical local account before allocating authenticated accounts.
+                if db.get(User, 1) is None:
+                    db.add(User(id=1))
+                    db.flush()
+                user = User()
+                db.add(user)
+                db.flush()
+                account = AccountIdentity(issuer=issuer, subject=subject, user_id=user.id)
+                db.add(account)
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            account = db.get(AccountIdentity, (issuer, subject))
+            if account is None:
+                raise
+    return db.get(User, account.user_id)
 
 
 def job_card(db: Session, job: Job, user_id: int, full: bool = False) -> dict:
