@@ -1,18 +1,10 @@
-"""Deployment access guard (defence in depth behind Cloudflare Access).
-
-Designed for a Cloudflare Tunnel: the app listens on 127.0.0.1 only, cloudflared forwards traffic from your domain, and
-Cloudflare Access puts a login in front. Requests that came through the tunnel must carry a valid credential:
-- `X-DAR-Secret` equal to DAR_API_SHARED_SECRET (sent only by the Cloudflare Pages proxy function), and/or
-- a valid Cloudflare Access JWT (`Cf-Access-Jwt-Assertion`) for DAR_CF_ACCESS_TEAM_DOMAIN + DAR_CF_ACCESS_AUD.
-If both are configured, both are required. Hosted deployments require a Cloudflare Access user identity.
-An optional shared secret adds a proxy check.
-Optional DAR_ALLOWED_EMAILS (comma separated) restricts the Access identity further.
-"""
+"""Authenticate API requests and enforce browser session origin checks."""
 from __future__ import annotations
 
 import hmac
 import threading
 import time
+from urllib.parse import urlsplit
 
 import httpx
 import jwt
@@ -32,8 +24,18 @@ class AccessConfigError(RuntimeError):
 
 def check_config() -> None:
     s = get_settings()
-    if (s.require_auth or s.cf_access_team_domain or s.cf_access_aud) and not (s.cf_access_team_domain and s.cf_access_aud):
-        raise AccessConfigError("Cloudflare Access team domain and audience are required for authenticated deployment")
+    if (s.require_auth or s.google_client_id or s.google_client_secret or s.public_origin) and not s.google_login:
+        raise AccessConfigError("Google login requires DAR_GOOGLE_CLIENT_ID, DAR_GOOGLE_CLIENT_SECRET and DAR_PUBLIC_ORIGIN")
+    if s.google_login:
+        origin = urlsplit(s.public_origin)
+        if (not origin.hostname or origin.username is not None or origin.password is not None
+                or origin.path or origin.query or origin.fragment
+                or (origin.scheme != "https" and not (
+                    not s.require_auth and origin.scheme == "http" and origin.hostname in {"localhost", "127.0.0.1", "::1"}
+                ))):
+            raise AccessConfigError("DAR_PUBLIC_ORIGIN must be an HTTPS origin without a trailing slash")
+    if not s.google_login and bool(s.cf_access_team_domain) != bool(s.cf_access_aud):
+        raise AccessConfigError("Cloudflare Access team domain and audience must be configured together")
 
 
 def _keys(team: str):
@@ -77,6 +79,21 @@ async def guard(request: Request, call_next):
         got = request.headers.get("x-dar-secret", "")
         if not hmac.compare_digest(got.encode(), s.api_shared_secret.encode()):
             return JSONResponse({"detail": "unauthorised"}, status_code=401)
+    if s.google_login:
+        from .routes.auth import CALLBACK, session_user
+
+        if request.method == "GET" and path in {"/api/auth/google", CALLBACK}:
+            return await call_next(request)
+        if request.method not in {"GET", "HEAD"} and request.headers.get("origin") != s.public_origin:
+            return JSONResponse({"detail": "Request must come from DAR Careers."}, status_code=403)
+        user_id = await run_in_threadpool(session_user, request)
+        if user_id is None and not (request.method == "POST" and path == "/api/auth/logout"):
+            return JSONResponse({"detail": "Sign in with Google to continue."}, status_code=401,
+                                headers={"Cache-Control": "no-store"})
+        request.state.google_user_id = user_id
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "no-store"
+        return response
     if s.cf_access_team_domain and s.cf_access_aud:
         token = request.headers.get("cf-access-jwt-assertion") or request.cookies.get("CF_Authorization")
         authorization = request.headers.get("authorization", "")

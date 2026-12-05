@@ -20,5 +20,5 @@ def test_upgrade_existing_database_preserves_local_data(tmp_path):
         assert conn.execute(text("SELECT status, claim_token, lease_until FROM background_tasks")).one() == (
             "running", None, None,
         )
-        assert conn.execute(text("SELECT version FROM dar_schema_migrations")).scalars().all() == [1]
+        assert conn.execute(text("SELECT version FROM dar_schema_migrations")).scalars().all() == [1, 2]
         assert inspect(conn).has_table("account_identities")

@@ -107,7 +107,7 @@ Material issues mark the draft *Needs your check* instead of *Ready for review*.
 - Upload type, size and magic-byte checks are in place. Stored files get random names, application paths are sanitised and traversal is blocked, HTML is sanitised (nh3), and logs contain minimal personal data.
 - Job descriptions, CVs and comments are treated as untrusted. They are fenced in prompts and checked deterministically for embedded instructions. Embedded instructions can't authorise tools or change requirements.
 - `DELETE /api/profile/data` removes all of your data and files.
-- Local development uses account 1. Direct loopback requests can select synthetic test users when `DAR_LOCAL_DEMO_IDENTITY=true`. Hosted accounts are created from the verified Cloudflare Access issuer and subject, with one private workspace per account. Existing local rows stay on their local account and require a deliberate migration if they should be imported into a hosted account.
+- Local development uses account 1. Direct loopback requests can select synthetic test users when `DAR_LOCAL_DEMO_IDENTITY=true`. Hosted accounts are created from the verified Google issuer and subject, with one private workspace per account. Existing local rows stay on their local account and require a deliberate migration if they should be imported into a hosted account.
 
 ## Evaluation
 
@@ -115,52 +115,34 @@ The `evals/` folder holds labelled synthetic datasets (development and held-out)
 
 ---
 
-## Share it with Cloudflare Tunnel (runs on your Mac, behind a Cloudflare login)
+## Host DAR with Google sign-in
 
-The app keeps running on your Mac. `cloudflared` opens an outbound-only tunnel to Cloudflare, so you don't need to open any ports. Cloudflare Access asks for a login (an email one-time code) before anyone reaches it. The backend also checks the Access login token itself, so if the Access policy is ever misconfigured, requests that come through the tunnel are still rejected.
+Hosted mode requires Google sign-in for the application API. You can publish the same-origin web app and API behind Cloudflare Tunnel.
 
-**What you need:**
-1. A Cloudflare account (the free plan is fine).
-2. A domain whose DNS is managed by Cloudflare, e.g. `yourdomain.com`. The app will live at `dar.yourdomain.com`.
-3. Cloudflare Zero Trust enabled on the account. It's free for up to 50 users; Cloudflare may ask for a payment method even on the free plan. Pick a team name, which gives you `<team>.cloudflareaccess.com`.
-4. `cloudflared` installed: `brew install cloudflared`.
+1. In Google Cloud, configure the OAuth consent screen and create a **Web application** OAuth client. For a test rollout, add the Google accounts that should be allowed to test it.
+2. Add your exact HTTPS callback to **Authorized redirect URIs**, for example `https://dar.example.com/api/auth/google/callback`.
+3. Set the following server-only values in `.env`.
 
-**Steps (in this order, so the app is never reachable without a login):**
-1. **Create the Access application first.** In Zero Trust → Access → Applications → *Add* → *Self-hosted*: set the domain to `dar.yourdomain.com` and the session duration to 24h. Add a policy with Action *Allow* and Include → *Emails* → your email. Save, then copy the application's **AUD tag**.
-2. **Configure the backend.** Add to `.env`:
+   ```dotenv
+   DAR_PUBLIC_ORIGIN=https://dar.example.com
+   DAR_GOOGLE_CLIENT_ID=<Google web client ID>
+   DAR_GOOGLE_CLIENT_SECRET=<Google web client secret>
    ```
-   DAR_CF_ACCESS_TEAM_DOMAIN=<team>.cloudflareaccess.com
-   DAR_CF_ACCESS_AUD=<AUD tag>
-   DAR_ALLOWED_EMAILS=you@example.com
-   ```
-3. **Create the tunnel:**
-   ```
-   cloudflared tunnel login                     # opens a browser; pick yourdomain.com
-   cloudflared tunnel create dar-careers        # prints the tunnel ID
-   cloudflared tunnel route dns dar-careers dar.yourdomain.com   # creates the DNS record
-   ```
-   Copy `deploy/cloudflared/config.example.yml` to `~/.cloudflared/config.yml` and fill in the tunnel ID, the credentials path and the hostname.
-4. **Run it:** use three terminals.
-   ```
-   make serve     # builds the app and serves app + API on 127.0.0.1:8000 (refuses to start without the Access settings)
-   make worker    # runs leased background jobs independently of the API
-   make tunnel    # connects the tunnel
-   ```
-   Open `https://dar.yourdomain.com`, enter your email, then the one-time code.
-5. **Check it's locked:** in a private window, `https://dar.yourdomain.com` should show the Cloudflare login. `curl https://dar.yourdomain.com/api/status` should not return your data.
 
-**Notes:**
-- The app runs while your Mac is awake and the API, worker and tunnel are running. Back up the database and storage together before upgrading. Startup applies versioned schema migrations. Stop old workers before starting upgraded processes against the same database.
-- Hosted mode requires a verified Cloudflare Access user on local and remote API requests. Use `make dev` with Access settings unset for local development.
-- To stop sharing, stop `make tunnel`, or delete the tunnel with `cloudflared tunnel delete dar-careers`.
+4. Run `make serve` and `make worker` in separate terminals. Point the tunnel ingress at `http://127.0.0.1:8000`. Use the existing [tunnel config example](deploy/cloudflared/config.example.yml) for the hostname and credentials fields, and run `make tunnel` to connect it. If Cloudflare Access is enabled at the edge, it adds its own login before the DAR sign-in page.
+5. Open the public URL in a private window to test sign-in. Test that two Google accounts get separate profiles, and that signing out returns you to the sign-in page.
+
+The first sign-in creates a clean workspace. Local accounts and legacy Cloudflare identities stay separate. DAR resolves accounts with Google's stable subject identifier and creates a revocable, 12-hour browser session. Google sign-in uses `openid email` scopes. DAR discards Google's tokens after verification.
+
+### Local development
+
+`make dev` keeps loopback-only demo mode when the Google settings are empty. To test Google sign-in locally, register `http://localhost:5173/api/auth/google/callback` with Google Cloud and use `DAR_PUBLIC_ORIGIN=http://localhost:5173` in your local environment. Access the app through that exact URL.
+
+### Mobile client integration
+
+The Google login in this deployment uses a same-origin browser session. Native iOS and Android sign-in and secure token storage need their own integration. Browser clients use the same authenticated API for profile data, multipart CV uploads, and document downloads.
 
 ---
-
-## Mobile client integration
-
-The web app defaults to a same-origin API. For a separately hosted frontend, set `VITE_DAR_API_ORIGIN` to the HTTPS API origin before building and allow the frontend origin in `DAR_CORS_ORIGINS`. The web client includes a token-provider hook for a future mobile host. API clients send a short-lived user application JWT as `Authorization: Bearer …` when the origin and Access policy permit it. Browser users on the same origin continue to use the Access session.
-
-Use `GET /api/status` to check sessions. Upload CVs as multipart form data with field `file`. Request document and ZIP downloads using the same authenticated client and use the returned `Content-Disposition` filename. Native sign-in, secure token storage, platform share sheets and device acceptance testing are integration work for the iOS and Android apps.
 
 ## Three-minute investor demo
 

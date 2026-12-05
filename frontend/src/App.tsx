@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useState } from 'react'
 import { NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom'
-import { api } from './api/client'
+import { api, ApiError } from './api/client'
 import { ErrorNote, Spinner } from './components/ui'
 import AgentActivity from './pages/AgentActivity'
 import AgentLab from './pages/AgentLab'
@@ -11,7 +11,7 @@ import Onboarding from './pages/Onboarding'
 import Preferences from './pages/Preferences'
 import ProfileReview from './pages/ProfileReview'
 
-type Status = { llm_available: boolean; llm_provider: string; generation_model: string; eval_model: string; demo_mode: boolean; onboarding_stage: string; llm_consent: boolean }
+type Status = { llm_available: boolean; llm_provider: string; generation_model: string; eval_model: string; demo_mode: boolean; onboarding_stage: string; llm_consent: boolean; google_login: boolean }
 const StatusCtx = createContext<{ status: Status | null; refresh: () => Promise<void> }>({ status: null, refresh: async () => {} })
 export const useStatus = () => useContext(StatusCtx)
 
@@ -25,14 +25,21 @@ const NAV = [
 
 export default function App() {
   const [status, setStatus] = useState<Status | null>(null)
+  const [signedOut, setSignedOut] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const refresh = useCallback(async (signal?: AbortSignal) => {
     setError(null)
     try {
       const next = await api.get<Status>('/status', signal)
-      if (!signal?.aborted) setStatus(next)
+      if (!signal?.aborted) { setStatus(next); setSignedOut(false) }
     } catch (e) {
-      if (!signal?.aborted) setError(e instanceof Error ? e.message : 'Could not open DAR.')
+      if (signal?.aborted) return
+      if (e instanceof ApiError && e.status === 401) {
+        setStatus(null)
+        setSignedOut(true)
+      } else {
+        setError(e instanceof Error ? e.message : 'Could not open DAR.')
+      }
     }
   }, [])
   useEffect(() => {
@@ -41,6 +48,15 @@ export default function App() {
     return () => controller.abort()
   }, [refresh])
   const loc = useLocation()
+  if (signedOut) return <main className="grid min-h-dvh place-items-center p-6">
+    <section className="card w-full max-w-sm space-y-5 text-center">
+      <h1 className="font-display text-3xl text-forest">DAR Careers</h1>
+      {new URLSearchParams(loc.search).get('login') === 'failed' && (
+        <ErrorNote>Google sign-in could not be completed. Please try again.</ErrorNote>
+      )}
+      <a className="btn-primary inline-flex" href="/api/auth/google">Sign in with Google</a>
+    </section>
+  </main>
   if (error) return <main className="mx-auto max-w-xl space-y-4 p-6">
     <ErrorNote>{error}</ErrorNote>
     <button className="btn-primary" onClick={() => void refresh()}>Retry</button>
@@ -52,7 +68,10 @@ export default function App() {
   return (
     <StatusCtx.Provider value={{ status, refresh }}>
       <div className="min-h-full">
-        <TopBar status={status} />
+        <TopBar status={status} onSignOut={async () => {
+          try { await api.post('/auth/logout'); setStatus(null); setSignedOut(true) }
+          catch (e) { setError(e instanceof Error ? e.message : 'Could not sign out.') }
+        }} />
         {status.demo_mode && (
           <div className="bg-gold/20 px-4 py-1.5 text-center text-xs font-medium text-[#5e4b22]">
             Demo mode — vacancies marked [DEMO] are synthetic fixtures, not live jobs.
@@ -77,7 +96,7 @@ export default function App() {
   )
 }
 
-function TopBar({ status }: { status: Status }) {
+function TopBar({ status, onSignOut }: { status: Status; onSignOut: () => void }) {
   return (
     <div className="sticky top-0 z-30 border-b border-sage/60 bg-ivory/85 backdrop-blur">
       <div className="mx-auto flex max-w-3xl items-center justify-between px-4 py-3 sm:px-6">
@@ -89,6 +108,7 @@ function TopBar({ status }: { status: Status }) {
           <span title={status.llm_available ? `Generation: ${status.generation_model}` : 'No AI key configured'}
             className="hidden sm:inline">{status.llm_available ? (status.llm_consent ? 'AI agent on' : 'AI off (no consent)') : 'Rule-based mode'}</span>
           <NavLink to="/lab" className="rounded-full px-2 py-1 hover:bg-sage/60">Lab</NavLink>
+          {status.google_login && <button type="button" onClick={onSignOut} className="rounded-full px-2 py-1 hover:bg-sage/60">Sign out</button>}
         </div>
       </div>
     </div>

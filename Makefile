@@ -53,7 +53,7 @@ build-frontend:
 
 # Production-style single entry point (app + API on 127.0.0.1:8000) for the Cloudflare Tunnel
 serve: build-frontend
-	$(BACKEND) DAR_REQUIRE_AUTH=true DAR_EMBEDDED_WORKER=false uv run uvicorn app.main:app --host 127.0.0.1 --port 8000 --proxy-headers
+	$(BACKEND) DAR_REQUIRE_AUTH=true DAR_EMBEDDED_WORKER=false uv run uvicorn app.main:app --host 127.0.0.1 --port 8000 --proxy-headers --no-access-log
 
 tunnel:
 	cloudflared tunnel run dar-careers
