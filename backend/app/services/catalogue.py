@@ -17,6 +17,9 @@ from ..providers.base import FetchResult, NormalisedJob
 from ..providers.registry import get_provider
 
 log = logging.getLogger("dar.catalogue")
+SEARCH_PROVIDERS = {"reed", "adzuna"}
+PARTIAL_PROVIDERS = SEARCH_PROVIDERS | {"smartrecruiters", "remotive", "jobicy", "himalayas", "arbeitnow"}
+PARTIAL_JOB_MAX_AGE = timedelta(days=14)
 
 JOB_FIELDS = [
     "employer_name", "title", "description_text", "description_html", "location_raw", "country", "city", "workplace_type",
@@ -60,7 +63,7 @@ def refresh_boards(db: Session, employer_ids: Iterable[str], force: bool = False
 
     for e in emps:
         min_age = timedelta(seconds=max(s.provider_cache_ttl_s, MIN_REFRESH_S.get(e.provider, 0)))
-        if e.last_success_at and now() - e.last_success_at < (min_age if (not force or e.provider in MIN_REFRESH_S) else timedelta(0)):
+        if e.provider not in SEARCH_PROVIDERS and e.last_success_at and now() - e.last_success_at < (min_age if (not force or e.provider in MIN_REFRESH_S) else timedelta(0)):
             cached.append(e.id)
         else:
             to_fetch.append(e)
@@ -83,16 +86,15 @@ def refresh_boards(db: Session, employer_ids: Iterable[str], force: bool = False
         summary["jobs_seen"] += len(res.jobs)
         if unchanged:
             summary["unchanged_boards"] += 1
-            db.query(Job).filter(Job.employer_id == emp.id, Job.lifecycle != "closed").update({Job.last_seen_at: now()})
-            continue
-        st = upsert_jobs(db, emp, res.jobs)
+        complete = emp.provider not in PARTIAL_PROVIDERS and not res.malformed
+        st = upsert_jobs(db, emp, res.jobs, complete=complete)
         for k in ("new_jobs", "updated_jobs", "closed_candidates", "duplicates_merged"):
             summary[k] += st[k]
     db.commit()
     return summary
 
 
-def upsert_jobs(db: Session, emp: Employer, jobs: list[NormalisedJob]) -> dict:
+def upsert_jobs(db: Session, emp: Employer, jobs: list[NormalisedJob], *, complete: bool = True) -> dict:
     st = {"new_jobs": 0, "updated_jobs": 0, "closed_candidates": 0, "duplicates_merged": 0}
     with db.no_autoflush:
         existing = {(j.provider, j.external_id): j for j in db.scalars(select(Job).where(Job.employer_id == emp.id))}
@@ -123,7 +125,7 @@ def upsert_jobs(db: Session, emp: Employer, jobs: list[NormalisedJob]) -> dict:
                 row.lifecycle = "open"
                 row.active = True
         # Lifecycle: jobs missing from a SUCCESSFUL retrieval
-        for key, row in existing.items():
+        for key, row in existing.items() if complete else ():
             if key in seen or row.lifecycle == "closed":
                 continue
             row.missing_count += 1
@@ -180,4 +182,7 @@ def _dedupe(row: Job, cands: list[Job]) -> bool:
 
 
 def discoverable_jobs_query():
-    return select(Job).where(Job.active.is_(True), Job.lifecycle == "open", Job.duplicate_of.is_(None))
+    return select(Job).where(
+        Job.active.is_(True), Job.lifecycle == "open", Job.duplicate_of.is_(None),
+        (~Job.provider.in_(PARTIAL_PROVIDERS)) | (Job.last_seen_at >= now() - PARTIAL_JOB_MAX_AGE),
+    )

@@ -196,6 +196,8 @@ def undo(job_id: int, user: User = Depends(current_user), db: Session = Depends(
         prev.superseded = False
     if sw.decision == "yes" and not (prev and prev.decision == "yes"):
         appsvc.cancel(db, user.id, job_id)
+    elif prev and prev.decision == "yes" and sw.decision != "yes":
+        appsvc.enqueue(db, user.id, job_id)
     if sw.session_id:
         s = db.get(DiscoverySession, sw.session_id)
         if s and s.status == "completed":
@@ -303,8 +305,6 @@ def patch_application(app_id: int, body: ApplicationPatch, user: User = Depends(
 @router.post("/applications/{app_id}/regenerate")
 def regenerate(app_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
     a = _own_app(db, app_id, user)
-    a.input_hash = None  # explicit user request: allow a new version even if inputs are unchanged
-    a.attempts = 0
     appsvc.enqueue(db, user.id, a.job_id, force=True)
     db.commit()
     return _app_payload(db, a, db.get(Job, a.job_id))

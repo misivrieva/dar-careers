@@ -198,3 +198,49 @@ def test_registry_yaml_loads_and_distinguishes_nasdaq(db):
     assert all(r["board_id"] for r in rows if r["provider"] in ("ashby", "greenhouse"))
     sync_registry(db)
     assert db.query(Employer).filter_by(provider="unsupported", enabled=True).count() == 0
+
+
+def test_unchanged_successful_snapshot_closes_missing_job(db, monkeypatch):
+    from app.models import Job
+    from app.providers.ashby import AshbyProvider
+    from app.services import catalogue
+
+    _seed_employers(db)
+    fewer = {"jobs": [job for job in ASHBY["jobs"] if job.get("id") != "a2"]}
+    snapshots = iter([_fetch(AshbyProvider(), EMP_A, lambda _: httpx.Response(200, json=data))
+                      for data in (ASHBY, fewer, fewer)])
+
+    async def fetch(_):
+        return [next(snapshots)]
+
+    monkeypatch.setattr(catalogue, "_fetch_all", fetch)
+    for _ in range(3):
+        catalogue.refresh_boards(db, ["acme-a"], force=True)
+
+    job = db.query(Job).filter_by(external_id="a2").one()
+    assert job.lifecycle == "closed"
+    assert job.missing_count == 2
+
+
+def test_search_snapshots_keep_results_from_other_queries(db, monkeypatch):
+    from app.models import Employer, Job
+    from app.providers.base import FetchResult, NormalisedJob
+    from app.services import catalogue
+
+    employer = Employer(id="search-test", name="Search", provider="reed", board_id="test")
+    db.add(employer)
+    db.commit()
+
+    async def fetch(requests):
+        keyword = requests[0]["keywords"][0]
+        job = NormalisedJob(external_id=keyword, provider="reed", employer_id=employer.id,
+                            employer_name="Fixture", title=keyword)
+        return [FetchResult(employer_id=employer.id, ok=True, jobs=[job])]
+
+    monkeypatch.setattr(catalogue, "_fetch_all", fetch)
+    for keyword in ("Platform Engineer", "Solutions Engineer", "Solutions Engineer"):
+        catalogue.refresh_boards(db, [employer.id], keywords=[keyword])
+    assert {job.title for job in db.scalars(catalogue.discoverable_jobs_query())} == {
+        "Platform Engineer", "Solutions Engineer",
+    }
+    assert all(job.missing_count == 0 for job in db.query(Job))

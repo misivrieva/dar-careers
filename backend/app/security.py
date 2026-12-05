@@ -4,8 +4,8 @@ Designed for a Cloudflare Tunnel: the app listens on 127.0.0.1 only, cloudflared
 Cloudflare Access puts a login in front. Requests that came through the tunnel must carry a valid credential:
 - `X-DAR-Secret` equal to DAR_API_SHARED_SECRET (sent only by the Cloudflare Pages proxy function), and/or
 - a valid Cloudflare Access JWT (`Cf-Access-Jwt-Assertion`) for DAR_CF_ACCESS_TEAM_DOMAIN + DAR_CF_ACCESS_AUD.
-If both are configured, both are required. If neither is configured the guard is off (local development);
-DAR_REQUIRE_AUTH=true refuses to start in that state so a misconfigured deployment can't run open.
+If both are configured, both are required. Hosted deployments require a Cloudflare Access user identity.
+An optional shared secret adds a proxy check.
 Optional DAR_ALLOWED_EMAILS (comma separated) restricts the Access identity further.
 """
 from __future__ import annotations
@@ -17,6 +17,7 @@ import time
 import httpx
 import jwt
 from fastapi import Request
+from starlette.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
 from .config import get_settings
@@ -31,8 +32,8 @@ class AccessConfigError(RuntimeError):
 
 def check_config() -> None:
     s = get_settings()
-    if s.require_auth and not (s.api_shared_secret or (s.cf_access_team_domain and s.cf_access_aud)):
-        raise AccessConfigError("DAR_REQUIRE_AUTH=true but no DAR_API_SHARED_SECRET or Cloudflare Access settings are configured")
+    if (s.require_auth or s.cf_access_team_domain or s.cf_access_aud) and not (s.cf_access_team_domain and s.cf_access_aud):
+        raise AccessConfigError("Cloudflare Access team domain and audience are required for authenticated deployment")
 
 
 def _keys(team: str):
@@ -53,7 +54,7 @@ def verify_access_jwt(token: str) -> dict:
         _jwks["keys"] = None  # key rotation: refetch once
         key = _keys(s.cf_access_team_domain).get(kid)
     claims = jwt.decode(token, key=key, algorithms=["RS256"], audience=s.cf_access_aud,
-                        issuer=f"https://{s.cf_access_team_domain}")
+                        issuer=f"https://{s.cf_access_team_domain}", options={"require": ["exp", "sub"]})
     allowed = [e.strip().lower() for e in (s.allowed_emails or "").split(",") if e.strip()]
     if allowed and (claims.get("email") or "").lower() not in allowed:
         raise jwt.InvalidTokenError("email not allowed")
@@ -72,18 +73,23 @@ async def guard(request: Request, call_next):
     path = request.url.path
     if not path.startswith("/api") or path == "/api/health" or request.method == "OPTIONS":
         return await call_next(request)
-    if s.allow_local_unauthenticated and _is_local_direct(request):
-        return await call_next(request)
     if s.api_shared_secret:
         got = request.headers.get("x-dar-secret", "")
         if not hmac.compare_digest(got.encode(), s.api_shared_secret.encode()):
             return JSONResponse({"detail": "unauthorised"}, status_code=401)
     if s.cf_access_team_domain and s.cf_access_aud:
         token = request.headers.get("cf-access-jwt-assertion") or request.cookies.get("CF_Authorization")
+        authorization = request.headers.get("authorization", "")
+        if not token and authorization.startswith("Bearer "):
+            token = authorization[7:]
         if not token:
             return JSONResponse({"detail": "unauthorised"}, status_code=401)
         try:
-            verify_access_jwt(token)
+            claims = await run_in_threadpool(verify_access_jwt, token)
+            subject = claims.get("sub")
+            if not isinstance(subject, str) or not subject.strip() or len(subject) > 255:
+                raise jwt.InvalidTokenError("missing user subject")
+            request.state.identity = (s.cf_access_team_domain, subject)
         except Exception:
             return JSONResponse({"detail": "unauthorised"}, status_code=401)
     return await call_next(request)

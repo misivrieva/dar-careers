@@ -64,7 +64,9 @@ class Settings(BaseSettings):
     cf_access_team_domain: str | None = None  # e.g. yourteam.cloudflareaccess.com
     cf_access_aud: str | None = None
     allowed_emails: str | None = None
-    allow_local_unauthenticated: bool = True  # direct requests on this Mac (not via the tunnel) skip the guard
+    local_demo_identity: bool = False
+    embedded_worker: bool = True
+    worker_lease_s: int = Field(default=120, ge=15)
     frontend_dist: str = "frontend/dist"
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     data_retention_days: int = 90

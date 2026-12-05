@@ -24,7 +24,7 @@ def test_access_jwt_required_when_configured(client, monkeypatch):
     monkeypatch.setattr(s, "cf_access_aud", "aud123")
     assert client.get("/api/status").status_code == 401
     assert client.get("/api/status", headers={"Cf-Access-Jwt-Assertion": "not-a-jwt"}).status_code == 401
-    monkeypatch.setattr(security, "verify_access_jwt", lambda t: {"email": "mims@example.com"})
+    monkeypatch.setattr(security, "verify_access_jwt", lambda t: {"email": "mims@example.com", "sub": "test-account"})
     assert client.get("/api/status", headers={"Cf-Access-Jwt-Assertion": "x.y.z"}).status_code == 200
 
 
@@ -41,14 +41,14 @@ def test_access_jwt_verification_with_real_signature(monkeypatch):
     monkeypatch.setattr(s, "cf_access_aud", "aud123")
     monkeypatch.setattr(s, "allowed_emails", "mims@example.com")
     monkeypatch.setattr(security, "_keys", lambda team: {"k1": key.public_key()})
-    good = pyjwt.encode({"aud": "aud123", "iss": "https://team.cloudflareaccess.com", "email": "mims@example.com", "exp": 9999999999},
+    good = pyjwt.encode({"aud": "aud123", "iss": "https://team.cloudflareaccess.com", "email": "mims@example.com", "exp": 9999999999, "sub": "account-id"},
                         key, algorithm="RS256", headers={"kid": "k1"})
     assert security.verify_access_jwt(good)["email"] == "mims@example.com"
-    other = pyjwt.encode({"aud": "aud123", "iss": "https://team.cloudflareaccess.com", "email": "x@evil.com", "exp": 9999999999},
+    other = pyjwt.encode({"aud": "aud123", "iss": "https://team.cloudflareaccess.com", "email": "x@evil.com", "exp": 9999999999, "sub": "account-id"},
                          key, algorithm="RS256", headers={"kid": "k1"})
     with pytest.raises(Exception):
         security.verify_access_jwt(other)
-    wrong_aud = pyjwt.encode({"aud": "other", "iss": "https://team.cloudflareaccess.com", "email": "mims@example.com", "exp": 9999999999},
+    wrong_aud = pyjwt.encode({"aud": "other", "iss": "https://team.cloudflareaccess.com", "email": "mims@example.com", "exp": 9999999999, "sub": "account-id"},
                              key, algorithm="RS256", headers={"kid": "k1"})
     with pytest.raises(Exception):
         security.verify_access_jwt(wrong_aud)
@@ -74,3 +74,24 @@ def test_tunnel_traffic_never_counts_as_local(monkeypatch):
     assert _is_local_direct(req({}))
     assert not _is_local_direct(req({"cf-connecting-ip": "203.0.113.7"}))
     assert not _is_local_direct(req({"cf-ray": "abc"}))
+
+
+def test_verified_accounts_are_isolated(client, monkeypatch, alex_cv):
+    from app import security
+    from app.config import get_settings
+
+    settings = get_settings()
+    settings.cf_access_team_domain = "team.cloudflareaccess.com"
+    settings.cf_access_aud = "test-audience"
+    settings.local_demo_identity = True
+    monkeypatch.setattr(security, "verify_access_jwt", lambda token: {"sub": token})
+    first = {"Cf-Access-Jwt-Assertion": "first"}
+    second = {"Authorization": "Bearer second"}
+    first_id = client.get("/api/status", headers=first).json()["user_id"]
+    second_id = client.get("/api/status", headers=second).json()["user_id"]
+    assert first_id != second_id
+    assert client.post("/api/cv/upload", headers=first, files={"file": ("cv.txt", alex_cv)}).status_code == 200
+    second["X-DAR-User"] = str(first_id)
+    assert client.get("/api/profile", headers=second).json()["profile"] is None
+    assert client.delete("/api/profile/data", headers=second).status_code == 200
+    assert client.get("/api/profile", headers=first).json()["profile"]

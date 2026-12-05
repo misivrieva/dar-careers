@@ -14,6 +14,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -32,7 +33,15 @@ class User(Base):
     llm_consent: Mapped[bool] = mapped_column(Boolean, default=False)
     include_uncertain: Mapped[bool] = mapped_column(Boolean, default=True)
     scheduled_refresh_opt_in: Mapped[bool] = mapped_column(Boolean, default=False)
+    deleting_data: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class AccountIdentity(Base):
+    __tablename__ = "account_identities"
+    issuer: Mapped[str] = mapped_column(String(255), primary_key=True)
+    subject: Mapped[str] = mapped_column(String(255), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), unique=True)
 
 
 class UploadedDocument(Base):
@@ -342,6 +351,8 @@ class BackgroundTask(Base):
     user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     kind: Mapped[str] = mapped_column(String(40))  # generate_application|discovery|refresh
     payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    claim_token: Mapped[str | None] = mapped_column(String(32))
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime)
     status: Mapped[str] = mapped_column(String(20), default="queued")  # queued|running|done|failed|cancelled
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     idempotency_key: Mapped[str | None] = mapped_column(String(120), unique=True)

@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useState } from 'react'
 import { NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { api } from './api/client'
-import { Spinner } from './components/ui'
+import { ErrorNote, Spinner } from './components/ui'
 import AgentActivity from './pages/AgentActivity'
 import AgentLab from './pages/AgentLab'
 import Dashboard from './pages/Dashboard'
@@ -25,9 +25,26 @@ const NAV = [
 
 export default function App() {
   const [status, setStatus] = useState<Status | null>(null)
-  const refresh = useCallback(async () => setStatus(await api.get('/status')), [])
-  useEffect(() => { refresh() }, [refresh])
+  const [error, setError] = useState<string | null>(null)
+  const refresh = useCallback(async (signal?: AbortSignal) => {
+    setError(null)
+    try {
+      const next = await api.get<Status>('/status', signal)
+      if (!signal?.aborted) setStatus(next)
+    } catch (e) {
+      if (!signal?.aborted) setError(e instanceof Error ? e.message : 'Could not open DAR.')
+    }
+  }, [])
+  useEffect(() => {
+    const controller = new AbortController()
+    void refresh(controller.signal)
+    return () => controller.abort()
+  }, [refresh])
   const loc = useLocation()
+  if (error) return <main className="mx-auto max-w-xl space-y-4 p-6">
+    <ErrorNote>{error}</ErrorNote>
+    <button className="btn-primary" onClick={() => void refresh()}>Retry</button>
+  </main>
   if (!status) return <div className="grid h-full place-items-center"><Spinner label="Opening DAR…" /></div>
   const stage = status.onboarding_stage
   const onboardingRoute = stage === 'review' ? '/review' : '/onboarding'

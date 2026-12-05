@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from 'framer-motion'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { api, salaryText } from '../api/client'
 import { Description, JobFacts, MatchWhy, ScoreRing } from '../components/JobCard'
@@ -12,14 +12,13 @@ export default function JobReview() {
   const [sp, setSp] = useSearchParams()
   const tab = TABS.find((t) => t.k === sp.get('tab')) ?? TABS[0]
   const [sort, setSort] = useState('relevance')
-  const { data, reload } = usePoll<any>(() => api.get(`/jobs?decision=${tab.d}&sort=${sort}`), 3000,
-    (d) => !!d?.jobs?.some((j: any) => ['pending', 'generating'].includes(j.application?.prep_status)))
-  useEffect(() => { reload() }, [tab.k, sort]) // eslint-disable-line
+  const { data, error, reload } = usePoll<any>((signal) => api.get(`/jobs?decision=${tab.d}&sort=${sort}`, signal), 3000,
+    (d) => !!d?.jobs?.some((j: any) => ['pending', 'generating'].includes(j.application?.prep_status)), `${tab.d}:${sort}`)
   const [open, setOpen] = useState<number | null>(null)
 
   return (
     <Page title="Your jobs" kicker="Review at your own pace">
-      <div className="mb-4 flex items-center justify-between gap-3">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div role="tablist" className="flex rounded-full bg-sage/60 p-1">
           {TABS.map((t) => (
             <button key={t.k} role="tab" aria-selected={t.k === tab.k} onClick={() => { setSp({ tab: t.k }); setOpen(null) }}
@@ -30,7 +29,8 @@ export default function JobReview() {
           <option value="relevance">Relevance</option><option value="salary">Salary</option><option value="date">Newest decision</option>
         </select>
       </div>
-      {!data ? <Spinner label="Loading…" /> : data.jobs.length === 0 ? <Empty title="Nothing here yet">Jobs you mark in discovery appear here.</Empty> : (
+      {error && <><ErrorNote>{error}</ErrorNote><button className="btn-ghost" onClick={() => void reload()}>Retry</button></>}
+      {!data && error ? null : !data ? <Spinner label="Loading…" /> : data.jobs.length === 0 ? <Empty title="Nothing here yet">Jobs you mark in discovery appear here.</Empty> : (
         <ul className="space-y-3">
           {data.jobs.map((j: any) => (
             <li key={j.id} className="card overflow-hidden">
@@ -57,10 +57,12 @@ export default function JobReview() {
 }
 
 function JobDetail({ jobId, onChange }: { jobId: number; onChange: () => void }) {
-  const { data: job, reload } = usePoll<any>(() => api.get(`/jobs/${jobId}`), 2500,
-    (d) => ['pending', 'generating'].includes(d?.application?.prep_status))
+  const { data: job, error, reload } = usePoll<any>((signal) => api.get(`/jobs/${jobId}`, signal), 2500,
+    (d) => ['pending', 'generating'].includes(d?.application?.prep_status), String(jobId))
   const [comment, setComment] = useState<string | null>(null)
   const [err, setErr] = useState<string | null>(null)
+  if (!job && error) return <div className="p-4"><ErrorNote>{error}</ErrorNote>
+    <button className="btn-ghost" onClick={() => void reload()}>Retry</button></div>
   if (!job) return <div className="p-4"><Spinner /></div>
   const app = job.application
   async function change(decision: string) {
@@ -98,6 +100,13 @@ function JobDetail({ jobId, onChange }: { jobId: number; onChange: () => void })
 
 function ApplicationPanel({ app, job, onChange }: { app: any; job: any; onChange: () => void }) {
   const [view, setView] = useState<'cv' | 'cover_letter' | null>(null)
+  const [downloadError, setDownloadError] = useState<string | null>(null)
+  async function download(path: string, filename: string) {
+    setDownloadError(null)
+    try { await api.download(path, filename) } catch (e) {
+      setDownloadError(e instanceof Error ? e.message : 'Could not download this document.')
+    }
+  }
   const v = app.validation || {}
   const cvDoc = app.documents.find((d: any) => d.kind === 'cv')
   const clDoc = app.documents.find((d: any) => d.kind === 'cover_letter')
@@ -111,6 +120,7 @@ function ApplicationPanel({ app, job, onChange }: { app: any; job: any; onChange
       </div>
       {['pending', 'generating'].includes(app.prep_status) && <div className="mt-3"><Spinner label="Mapping the job's requirements to your verified experience, then fact-checking the drafts…" /></div>}
       {app.prep_status === 'failed' && <div className="mt-3"><ErrorNote>{app.error || 'Generation failed.'}</ErrorNote></div>}
+      {downloadError && <ErrorNote>{downloadError}</ErrorNote>}
       {app.documents.length > 0 && (<>
         <div className="mt-3 rounded-2xl bg-white p-3 text-sm">
           <div className="font-medium text-forest">Fact check: {v.status === 'passed' ? (minor.length ? '✓ no material issues · a few wording notes below' : '✓ every claim traced to your CV') : v.status === 'issues_found' ? 'needs your attention' : 'please review manually'}</div>
@@ -124,9 +134,9 @@ function ApplicationPanel({ app, job, onChange }: { app: any; job: any; onChange
         <div className="mt-3 flex flex-wrap gap-2">
           <button className="btn-soft py-2" onClick={() => setView(view === 'cv' ? null : 'cv')}>Preview CV</button>
           <button className="btn-soft py-2" onClick={() => setView(view === 'cover_letter' ? null : 'cover_letter')}>Preview cover letter</button>
-          {cvDoc && <a className="btn-ghost py-2" href={`/api/documents/${cvDoc.id}/download`}>CV.docx</a>}
-          {clDoc && <a className="btn-ghost py-2" href={`/api/documents/${clDoc.id}/download`}>Cover letter.docx</a>}
-          <a className="btn-primary py-2" href={`/api/applications/${app.id}/download`}>Download package (.zip)</a>
+          {cvDoc && <button className="btn-ghost py-2" onClick={() => void download(`/documents/${cvDoc.id}/download`, cvDoc.filename)}>CV.docx</button>}
+          {clDoc && <button className="btn-ghost py-2" onClick={() => void download(`/documents/${clDoc.id}/download`, clDoc.filename)}>Cover letter.docx</button>}
+          <button className="btn-primary py-2" onClick={() => void download(`/applications/${app.id}/download`, "DAR-application.zip")}>Download package (.zip)</button>
         </div>
         {app.folder && <p className="mt-2 text-[11px] text-ink/45">Saved in storage/{app.folder} · version {app.version}</p>}
         {view === 'cv' && cvDoc && <CVPreview cv={cvDoc.preview} />}

@@ -44,7 +44,9 @@ def init_engine(url: str | None = None):
     _SessionLocal = sessionmaker(bind=_engine, expire_on_commit=False, future=True)
     from . import models  # noqa: F401  (register tables)
 
-    Base.metadata.create_all(_engine)
+    from .migrations import upgrade
+
+    upgrade(_engine)
     return _engine
 
 
