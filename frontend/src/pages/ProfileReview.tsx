@@ -29,9 +29,9 @@ export default function ProfileReview() {
     setIndAvoid((ind.avoid || []).filter((x: string) => x && x.toLowerCase() !== 'none'))
   })
   useEffect(() => {
-    load()
+    void load().catch((e: Error) => setErr(e.message))
     api.get('/employers').then((d) => setIndOptions(
-      [...new Set<string>(d.employers.filter((e: any) => e.enabled && e.industry).map((e: any) => e.industry))].sort()))
+      [...new Set<string>(d.employers.filter((e: any) => e.enabled && e.industry).map((e: any) => e.industry))].sort())).catch(() => {})
   }, []) // eslint-disable-line
 
   async function uploadCV(f: File) {
@@ -41,7 +41,12 @@ export default function ProfileReview() {
 
   async function startFresh() {
     if (!window.confirm('Delete your CV, answers, decisions and generated documents, and start again? This cannot be undone.')) return
-    await api.del('/profile/data'); await refresh(); nav('/onboarding')
+    setBusy(true); setErr(null)
+    try {
+      await api.del('/profile/data'); await refresh(); nav('/onboarding')
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Could not delete your data.')
+    } finally { setBusy(false) }
   }
   if (!p) return <Page title="Your profile"><Spinner label="Loading…" /></Page>
   const data = p.profile?.data || {}

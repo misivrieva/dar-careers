@@ -6,36 +6,66 @@ export class ApiError extends Error {
   }
 }
 
-async function req<T>(method: string, path: string, body?: unknown, isForm = false): Promise<T> {
-  const init: RequestInit = { method, headers: {} }
-  if (body !== undefined) {
-    if (isForm) init.body = body as FormData
-    else {
-      ;(init.headers as Record<string, string>)['Content-Type'] = 'application/json'
-      init.body = JSON.stringify(body)
-    }
-  }
-  const r = await fetch(`/api${path}`, init)
-  if (!r.ok) {
-    let msg = r.statusText
+const base = (import.meta.env.VITE_DAR_API_ORIGIN || '').replace(/\/$/, '')
+let accessToken: (() => Promise<string | null>) | undefined
+
+/** A mobile host can supply a short-lived Cloudflare Access application token. */
+export function configureAccessToken(provider?: () => Promise<string | null>) {
+  accessToken = provider
+}
+
+async function request(method: string, path: string, body?: unknown, signal?: AbortSignal) {
+  const headers = new Headers()
+  const token = await accessToken?.()
+  if (token) headers.set('Authorization', `Bearer ${token}`)
+  const form = body instanceof FormData
+  if (body !== undefined && !form) headers.set('Content-Type', 'application/json')
+  const response = await fetch(`${base}/api${path}`, {
+    method, headers, signal, body: form ? body : JSON.stringify(body),
+  })
+  if (!response.ok) {
+    let message = response.statusText
     try {
-      const j = await r.json()
-      msg = typeof j.detail === 'string' ? j.detail : JSON.stringify(j.detail)
-    } catch { /* ignore */ }
-    throw new ApiError(r.status, msg)
+      const error = await response.json()
+      message = typeof error.detail === 'string' ? error.detail : JSON.stringify(error.detail)
+    } catch { /* Use the HTTP error when the proxy returns HTML. */ }
+    throw new ApiError(response.status, message || 'Request failed.')
   }
-  return r.json() as Promise<T>
+  return response
+}
+
+async function json<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  const response = await request(method, path, body, signal)
+  if (!response.headers.get('Content-Type')?.includes('application/json')) {
+    throw new ApiError(401, 'Your session has expired. Sign in to DAR Careers and retry.')
+  }
+  return response.json() as Promise<T>
 }
 
 export const api = {
-  get: <T = any>(p: string) => req<T>('GET', p),
-  post: <T = any>(p: string, b?: unknown) => req<T>('POST', p, b ?? {}),
-  patch: <T = any>(p: string, b: unknown) => req<T>('PATCH', p, b),
-  del: <T = any>(p: string) => req<T>('DELETE', p),
+  get: <T = any>(p: string, signal?: AbortSignal) => json<T>('GET', p, undefined, signal),
+  post: <T = any>(p: string, b?: unknown) => json<T>('POST', p, b ?? {}),
+  patch: <T = any>(p: string, b: unknown) => json<T>('PATCH', p, b),
+  del: <T = any>(p: string) => json<T>('DELETE', p),
   upload: <T = any>(p: string, f: File) => {
     const fd = new FormData()
     fd.append('file', f)
-    return req<T>('POST', p, fd, true)
+    return json<T>('POST', p, fd)
+  },
+  download: async (path: string, fallbackName: string) => {
+    const response = await request('GET', path)
+    if (response.headers.get('Content-Type')?.includes('text/html')) {
+      throw new ApiError(401, 'Your session has expired. Sign in to DAR Careers and retry.')
+    }
+    const filename = response.headers.get('Content-Disposition')?.match(/filename="([^"]+)"/)?.[1] || fallbackName
+    const url = URL.createObjectURL(await response.blob())
+    const link = document.createElement('a')
+    link.href = url
+    link.download = filename
+    document.body.append(link)
+    link.click()
+    link.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 30_000)
   },
 }
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 import shutil
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from ..agents import memory
@@ -37,6 +38,11 @@ def consent(body: ConsentIn, user: User = Depends(current_user), db: Session = D
 @router.post("/cv/upload")
 async def upload_cv(file: UploadFile = File(...), user: User = Depends(current_user), db: Session = Depends(get_db)):
     data = await file.read(get_settings().upload_max_bytes + 1)
+    # Hold the account write lock through file creation and profile commit.
+    unlocked = db.execute(update(User).where(User.id == user.id, User.deleting_data.is_(False))
+                          .values(deleting_data=False)).rowcount
+    if not unlocked:
+        raise HTTPException(409, "Data deletion is in progress.")
     try:
         doc = cv_parser.store_upload(db, user.id, file.filename or "cv.txt", data)
     except cv_parser.UploadRejected as e:
@@ -207,13 +213,32 @@ def _apply_conditional(db: Session, user_id: int, p: Preference) -> None:
 def delete_data(user: User = Depends(current_user), db: Session = Depends(get_db)):
     """Delete all personal data for this user (DB rows and stored files)."""
     uid = user.id
+    # Serialize the deletion barrier with account writes. Once committed, workers
+    # cannot claim queued work for this account and new uploads cannot write files.
+    db.execute(update(User).where(User.id == uid).values(deleting_data=True))
+    if db.query(BackgroundTask).filter_by(user_id=uid, status="running").first():
+        db.rollback()
+        raise HTTPException(409, "Background work is still finishing. Try deleting again shortly.")
+    db.commit()
+
+    db.execute(update(User).where(User.id == uid).values(deleting_data=True))
+    storage = get_settings().storage_path
+    try:
+        for sub in ("uploads", "applications"):
+            try:
+                shutil.rmtree(storage / sub / str(uid))
+            except FileNotFoundError:
+                if (storage / sub / str(uid)).exists():
+                    raise
+    except OSError as exc:
+        raise HTTPException(503, "File cleanup is incomplete. Retry deletion from your profile.") from exc
+
     for model in (Document, Application, Feedback, Swipe, JobMatch, DiscoverySession, AgentRun, BackgroundTask, Preference,
                   Requirement, OnboardingMessage, SearchStrategy, CandidateFact, CandidateProfile, UploadedDocument):
         db.query(model).filter(model.user_id == uid).delete(synchronize_session=False)
-    u = db.get(User, uid)
-    u.onboarding_stage, u.llm_consent = "upload", False
+    db.execute(update(User).where(User.id == uid).values(
+        onboarding_stage="upload", llm_consent=False, include_uncertain=True,
+        scheduled_refresh_opt_in=False, deleting_data=False,
+    ))
     db.commit()
-    s = get_settings().storage_path
-    for sub in ("uploads", "applications"):
-        shutil.rmtree(s / sub / str(int(uid)), ignore_errors=True)
     return {"deleted": True}

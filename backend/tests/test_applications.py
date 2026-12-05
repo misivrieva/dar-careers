@@ -73,7 +73,6 @@ def test_failed_generation_then_retry(client, db, alex_cv, monkeypatch):
     monkeypatch.setattr(tasks, "MAX_TASK_ATTEMPTS", 1)
     real = appsvc._template_generate
     monkeypatch.setattr(appsvc, "_template_generate", lambda *a: (_ for _ in ()).throw(RuntimeError("provider down")))
-    monkeypatch.setattr(tasks.time, "sleep", lambda s: None)
     tasks.drain(("generate_application",))
     db.expire_all()
     app = db.query(Application).one()

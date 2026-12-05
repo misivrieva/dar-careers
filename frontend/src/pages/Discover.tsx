@@ -1,5 +1,5 @@
 import { AnimatePresence, motion, useMotionValue, useTransform, type PanInfo } from 'framer-motion'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api, uid } from '../api/client'
 import { Description, JobFacts, MatchWhy, ScoreRing } from '../components/JobCard'
@@ -18,45 +18,66 @@ const YES_REASONS: [string, string][] = [['enjoy_customer_work', 'Customer-facin
 
 export default function Discover() {
   const nav = useNavigate()
-  const { data, error, reload, setData } = usePoll<any>(() => api.get('/discovery/current'), 1500,
+  const { data, error, reload, setData } = usePoll<any>((signal) => api.get('/discovery/current', signal), 1500,
     (d) => !d?.session || d.session.status === 'preparing')
   const [toast, setToast] = useState<string | null>(null)
   const [fbFor, setFbFor] = useState<{ job: any; decision: Decision } | null>(null)
   const [, setHistory] = useState<number[]>([])
   const [busy, setBusy] = useState(false)
+  const [startError, setStartError] = useState<string | null>(null)
+  const starting = useRef(false)
+  const saving = useRef(false)
+  const pending = useRef<{ session: number; job: number; decision: Decision; key: string } | null>(null)
 
   const session = data?.session
   const jobs: any[] = data?.jobs ?? []
   const remaining: number[] = session?.remaining ?? []
-  const queue = useMemo(() => jobs.filter((j) => remaining.includes(j.id)), [jobs, remaining])
+  const queue = jobs.filter((j) => remaining.includes(j.id))
   const current = queue[0]
 
   const start = useCallback(async (next = false) => {
+    if (starting.current) return
+    starting.current = true
     setBusy(true)
-    try { setData(await api.post(next ? '/discovery/next' : '/discovery/start')); setHistory([]); poll() } finally { setBusy(false) }
-  }, [setData])  // eslint-disable-line
-
-  function poll() {
-    const tick = async () => { const d = await reload(); if (d?.session?.status === 'preparing') setTimeout(tick, 1500) }
-    setTimeout(tick, 1200)
-  }
+    setStartError(null)
+    try {
+      setData(await api.post(next ? '/discovery/next' : '/discovery/start'))
+      setHistory([])
+      void reload()
+    } catch (e) {
+      setStartError(e instanceof Error ? e.message : 'Could not start discovery.')
+    } finally {
+      starting.current = false
+      setBusy(false)
+    }
+  }, [reload, setData])
 
   useEffect(() => {
-    if (data && !data.session) start(false)
-  }, [data]) // eslint-disable-line
+    if (data && !data.session && !startError && !starting.current) void start()
+  }, [data, start, startError])
 
   const decide = useCallback(async (job: any, decision: Decision) => {
-    if (!session) return
-    setData((d: any) => ({ ...d, session: { ...d.session, remaining: d.session.remaining.filter((x: number) => x !== job.id),
-      decided: { ...d.session.decided, [job.id]: decision } } }))
-    setHistory((h) => [...h, job.id])
-    if (decision === 'yes') flash(`Saved. I'm preparing a tailored CV and cover letter for ${job.employer}…`)
-    if (decision === 'maybe') flash('Saved for later.')
-    if (decision !== 'maybe') setFbFor({ job, decision })
+    if (!session || saving.current) return
+    const previous = pending.current
+    const attempt = previous && previous.session === session.id && previous.job === job.id && previous.decision === decision
+      ? previous : { session: session.id, job: job.id, decision, key: uid() }
+    pending.current = attempt
+    saving.current = true
     try {
-      await api.post(`/jobs/${job.id}/swipe`, { decision, idempotency_key: uid(), session_id: session.id })
-      reload()
-    } catch (e: any) { flash(`Couldn't save that decision: ${e.message}`); reload() }
+      await api.post(`/jobs/${job.id}/swipe`, { decision, idempotency_key: attempt.key, session_id: session.id })
+      pending.current = null
+      setData((d: any) => ({ ...d, session: { ...d.session, remaining: d.session.remaining.filter((x: number) => x !== job.id),
+        decided: { ...d.session.decided, [job.id]: decision } } }))
+      setHistory((h) => [...h, job.id])
+      if (decision === 'yes') flash(`Saved. I'm preparing a tailored CV and cover letter for ${job.employer}…`)
+      if (decision === 'maybe') flash('Saved for later.')
+      if (decision !== 'maybe') setFbFor({ job, decision })
+    } catch (e) {
+      flash(e instanceof Error ? e.message : 'Could not save the decision. Try again.')
+    } finally {
+      saving.current = false
+      void reload()
+    }
   }, [session, reload, setData])
 
   async function undo() {
@@ -81,13 +102,20 @@ export default function Discover() {
     return () => window.removeEventListener('keydown', onKey)
   })
 
-  if (error && !data) return <Page title="Discover"><ErrorNote>{error}</ErrorNote></Page>
+  if (startError || (error && !data)) return <Page title="Discover">
+    <ErrorNote>{startError || error}</ErrorNote>
+    <button className="btn-primary mt-4" onClick={() => startError ? void start(!!session) : void reload()}>Retry</button>
+  </Page>
   if (!data || !session) return <Page title="Discover"><Spinner label="Getting ready…" /></Page>
 
   const run = data.agent_run
   const adaptations = (run?.activity || []).filter((a: any) => a.kind === 'adaptation')
 
-  if (session.status === 'preparing') return <Preparing run={run} />
+  if (session.status === 'preparing') return <>
+    <Preparing run={run} />
+    {error && <Page title="Connection interrupted"><ErrorNote>{error}</ErrorNote>
+      <button className="btn-primary mt-4" onClick={() => void reload()}>Retry</button></Page>}
+  </>
   if (session.status === 'failed') return (
     <Page title="Discover"><ErrorNote>{session.note || 'The search failed.'}</ErrorNote>
       <button className="btn-primary mt-4" onClick={() => start(true)}>Try again</button></Page>)
@@ -99,12 +127,12 @@ export default function Discover() {
   return (
     <main className="mx-auto flex w-full max-w-xl flex-col px-4 pb-32 pt-4 sm:px-5">
       <div className="mb-3 flex items-center justify-between">
-        <div className="flex gap-1.5" aria-label={`Job ${idx} of ${session.job_ids.length}`}>
+        <div className="flex min-w-0 flex-1 gap-1 pr-3" aria-label={`Job ${idx} of ${session.job_ids.length}`}>
           {session.job_ids.map((id: number) => (
-            <span key={id} className={`h-1.5 w-6 rounded-full transition ${session.decided[id] ? (session.decided[id] === 'yes' ? 'bg-forest' : session.decided[id] === 'maybe' ? 'bg-gold' : 'bg-ink/25') : id === current.id ? 'bg-fern' : 'bg-sage'}`} />
+            <span key={id} className={`h-1.5 min-w-0 flex-1 rounded-full transition ${session.decided[id] ? (session.decided[id] === 'yes' ? 'bg-forest' : session.decided[id] === 'maybe' ? 'bg-gold' : 'bg-ink/25') : id === current.id ? 'bg-fern' : 'bg-sage'}`} />
           ))}
         </div>
-        <span className="text-xs text-ink/55">{idx} of {session.job_ids.length}</span>
+        <span className="shrink-0 text-xs text-ink/55">{idx} of {session.job_ids.length}</span>
       </div>
       {adaptations.length > 0 && idx === 1 && (
         <motion.div initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }} className="mb-3 rounded-2xl border border-gold/40 bg-gold/10 px-4 py-2 text-[13px] text-[#5e4b22]">

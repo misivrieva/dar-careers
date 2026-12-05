@@ -43,7 +43,7 @@ def client(db):
     from app.providers.registry import sync_registry
 
     sync_registry(db)
-    with TestClient(app) as c:
+    with TestClient(app, client=("127.0.0.1", 50000)) as c:
         yield c
 
 

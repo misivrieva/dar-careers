@@ -107,7 +107,7 @@ Material issues mark the draft *Needs your check* instead of *Ready for review*.
 - Upload type, size and magic-byte checks are in place. Stored files get random names, application paths are sanitised and traversal is blocked, HTML is sanitised (nh3), and logs contain minimal personal data.
 - Job descriptions, CVs and comments are treated as untrusted. They are fenced in prompts and checked deterministically for embedded instructions. Embedded instructions can't authorise tools or change requirements.
 - `DELETE /api/profile/data` removes all of your data and files.
-- **Local single-user mode.** Identity comes from an `X-DAR-User` header (default 1) so data stays scoped per user and cross-user access is testable. This is **not authentication**. Do not deploy publicly as-is. Check UK GDPR obligations and job-data licensing before any commercial use.
+- Local development uses account 1. Direct loopback requests can select synthetic test users when `DAR_LOCAL_DEMO_IDENTITY=true`. Hosted accounts are created from the verified Cloudflare Access issuer and subject, with one private workspace per account. Existing local rows stay on their local account and require a deliberate migration if they should be imported into a hosted account.
 
 ## Evaluation
 
@@ -140,20 +140,27 @@ The app keeps running on your Mac. `cloudflared` opens an outbound-only tunnel t
    cloudflared tunnel route dns dar-careers dar.yourdomain.com   # creates the DNS record
    ```
    Copy `deploy/cloudflared/config.example.yml` to `~/.cloudflared/config.yml` and fill in the tunnel ID, the credentials path and the hostname.
-4. **Run it:** use two terminals.
+4. **Run it:** use three terminals.
    ```
    make serve     # builds the app and serves app + API on 127.0.0.1:8000 (refuses to start without the Access settings)
+   make worker    # runs leased background jobs independently of the API
    make tunnel    # connects the tunnel
    ```
    Open `https://dar.yourdomain.com`, enter your email, then the one-time code.
 5. **Check it's locked:** in a private window, `https://dar.yourdomain.com` should show the Cloudflare login. `curl https://dar.yourdomain.com/api/status` should not return your data.
 
 **Notes:**
-- The app is only up while your Mac is awake and both commands are running. To run them in the background at login, use `cloudflared service install` and a LaunchAgent for `make serve`.
-- On the Mac itself, `http://127.0.0.1:8000` still works without the login. The guard can tell direct local requests from tunnelled ones because Cloudflare adds `Cf-Connecting-Ip`/`Cf-Ray` to every tunnelled request. Set `DAR_ALLOW_LOCAL_UNAUTHENTICATED=false` to require the login everywhere.
+- The app runs while your Mac is awake and the API, worker and tunnel are running. Back up the database and storage together before upgrading. Startup applies versioned schema migrations. Stop old workers before starting upgraded processes against the same database.
+- Hosted mode requires a verified Cloudflare Access user on local and remote API requests. Use `make dev` with Access settings unset for local development.
 - To stop sharing, stop `make tunnel`, or delete the tunnel with `cloudflared tunnel delete dar-careers`.
 
 ---
+
+## Mobile client integration
+
+The web app defaults to a same-origin API. For a separately hosted frontend, set `VITE_DAR_API_ORIGIN` to the HTTPS API origin before building and allow the frontend origin in `DAR_CORS_ORIGINS`. The web client includes a token-provider hook for a future mobile host. API clients send a short-lived user application JWT as `Authorization: Bearer …` when the origin and Access policy permit it. Browser users on the same origin continue to use the Access session.
+
+Use `GET /api/status` to check sessions. Upload CVs as multipart form data with field `file`. Request document and ZIP downloads using the same authenticated client and use the returned `Content-Disposition` filename. Native sign-in, secure token storage, platform share sheets and device acceptance testing are integration work for the iOS and Android apps.
 
 ## Three-minute investor demo
 

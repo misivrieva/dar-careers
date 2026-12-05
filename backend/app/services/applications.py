@@ -25,6 +25,9 @@ PROMPT_VERSION = "application-v3"
 
 
 def enqueue(db: Session, user_id: int, job_id: int, force: bool = False) -> Application:
+    from uuid import uuid4
+
+    from ..models import BackgroundTask
     from ..workers.tasks import enqueue_task
 
     app = db.query(Application).filter_by(user_id=user_id, job_id=job_id).one_or_none()
@@ -32,13 +35,23 @@ def enqueue(db: Session, user_id: int, job_id: int, force: bool = False) -> Appl
         app = Application(user_id=user_id, job_id=job_id, prep_status="pending")
         db.add(app)
         db.flush()
-    elif app.prep_status in ("cancelled", "failed") or force:
-        app.prep_status = "pending"
-        app.error = None
-    elif app.prep_status in ("pending", "generating"):
-        return app
-    key = f"gen-{user_id}-{job_id}-{app.version}-{'f' if force else 'n'}-{now():%Y%m%d%H%M%S}" if force else f"gen-{user_id}-{job_id}-v{app.version}"
-    enqueue_task(db, user_id, "generate_application", {"application_id": app.id, "force": force}, idem=key)
+    else:
+        if app.prep_status in ("pending", "generating"):
+            tasks = db.query(BackgroundTask).filter(
+                BackgroundTask.user_id == user_id, BackgroundTask.kind == "generate_application",
+                BackgroundTask.status.in_(("queued", "running")),
+            )
+            if any(task.payload.get("application_id") == app.id for task in tasks):
+                return app
+        if not force and app.prep_status in ("ready_for_review", "needs_correction"):
+            profile = latest_profile(db, user_id)
+            if profile and app.input_hash == input_hash(profile.version, profile.id, db.get(Job, job_id)):
+                return app
+        if force:
+            app.input_hash = None
+        app.prep_status, app.error, app.attempts = "pending", None, 0
+    enqueue_task(db, user_id, "generate_application", {"application_id": app.id},
+                 idem=f"gen-{user_id}-{job_id}-{uuid4().hex}")
     return app
 
 
@@ -48,7 +61,7 @@ def cancel(db: Session, user_id: int, job_id: int) -> None:
     app = db.query(Application).filter_by(user_id=user_id, job_id=job_id).one_or_none()
     if app and app.prep_status in ("pending", "generating"):
         app.prep_status = "cancelled"
-        for t in db.query(BackgroundTask).filter_by(kind="generate_application", status="queued"):
+        for t in db.query(BackgroundTask).filter_by(user_id=user_id, kind="generate_application", status="queued"):
             if t.payload.get("application_id") == app.id:
                 t.status = "cancelled"
 
@@ -144,7 +157,8 @@ def _assemble(profile: dict, cv_out: dict) -> dict:
             "certifications": profile.get("certifications", []), "requirement_map": cv_out.get("requirement_map", [])}
 
 
-def generate(db: Session, application_id: int) -> Application:
+def generate(db: Session, application_id: int, *, task_id: int | None = None,
+             claim_token: str | None = None) -> Application:
     s = get_settings()
     app = db.get(Application, application_id)
     if app is None or app.prep_status == "cancelled":
@@ -209,6 +223,29 @@ def generate(db: Session, application_id: int) -> Application:
         "checked_at": now().isoformat(timespec="seconds"),
         "note": None if use_llm else "Template draft (no AI): only verified CV text was selected and reordered.",
     }
+    # Fence publication against an expired lease and a concurrent cancellation.
+    if task_id is not None:
+        from sqlalchemy import update
+
+        from ..models import BackgroundTask
+
+        with db.no_autoflush:
+            claimed = db.execute(update(BackgroundTask).where(
+                BackgroundTask.id == task_id, BackgroundTask.claim_token == claim_token,
+                BackgroundTask.status == "running",
+            ).values(updated_at=now())).rowcount
+        if not claimed:
+            db.rollback()
+            return app
+        with db.no_autoflush:
+            current_status = db.query(Application.prep_status).filter_by(id=app.id).scalar()
+            newer = any(t.payload.get("application_id") == app.id for t in db.query(BackgroundTask).filter(
+                BackgroundTask.user_id == app.user_id, BackgroundTask.kind == "generate_application",
+                BackgroundTask.id > task_id,
+            ))
+        if current_status != "generating" or newer:
+            db.rollback()
+            return app
     app.requirement_map = {"items": cv.get("requirement_map", [])}
     # ----- write files
     folder = dg.application_folder(app.user_id, job.employer_name, job.title, job.id)

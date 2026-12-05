@@ -26,7 +26,7 @@ async def lifespan(app: FastAPI):
     init_engine()
     with SessionLocal() as db:
         sync_registry(db)
-    if get_settings().worker_enabled:
+    if get_settings().worker_enabled and get_settings().embedded_worker:
         worker.start()
     yield
     worker.stop()
@@ -35,7 +35,8 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="DAR Careers API", version="0.1.0", lifespan=lifespan)
 app.middleware("http")(guard)
 app.add_middleware(CORSMiddleware, allow_origins=[o.strip() for o in get_settings().cors_origins.split(",") if o.strip()],
-                   allow_credentials=False, allow_methods=["*"], allow_headers=["*"])
+                   allow_credentials=False, allow_methods=["*"], allow_headers=["*"],
+                   expose_headers=["Content-Disposition"])
 app.include_router(profile.router)
 app.include_router(jobs.router)
 app.include_router(system.router)

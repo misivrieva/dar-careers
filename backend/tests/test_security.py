@@ -39,6 +39,9 @@ def test_cross_user_document_and_application_access(client, db, alex_cv):
     drain(("generate_application",))
     app = client.get("/api/applications").json()["applications"][0]
     doc_id = app["documents"][0]["id"]
+    from app.config import get_settings
+
+    get_settings().local_demo_identity = True
     other = {"X-DAR-User": "2"}
     assert client.get(f"/api/documents/{doc_id}/download", headers=other).status_code == 404
     assert client.get(f"/api/applications/{app['id']}/download", headers=other).status_code == 404

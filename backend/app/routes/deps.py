@@ -1,30 +1,72 @@
-"""Request dependencies.
-
-Local single-user demonstration mode: identity comes from the `X-DAR-User` header (default 1). This is NOT
-authentication - it only scopes data so cross-user isolation can be tested. Do not deploy publicly without real auth.
-"""
+"""Resolve verified account identities and serialize job cards."""
 from __future__ import annotations
 
-from fastapi import Depends, Header, HTTPException
+from fastapi import Depends, HTTPException, Request
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from ..config import get_settings
 from ..database import get_db
-from ..models import Job, JobMatch, User
+from ..models import AccountIdentity, Job, JobMatch, User
+from ..security import _is_local_direct
 
 
-def current_user(x_dar_user: str | None = Header(default=None), db: Session = Depends(get_db)) -> User:
-    try:
-        uid = int(x_dar_user or 1)
-    except ValueError:
-        raise HTTPException(400, "invalid user header")
-    if uid < 1 or uid > 1_000_000:
-        raise HTTPException(400, "invalid user")
-    u = db.get(User, uid)
-    if u is None:
-        u = User(id=uid)
-        db.add(u)
-        db.commit()
-    return u
+def current_user(request: Request, db: Session = Depends(get_db)) -> User:
+    identity = getattr(request.state, "identity", None)
+    user = _resolve_user(request, db, identity)
+    if user.deleting_data and request.url.path not in {"/api/status", "/api/profile", "/api/profile/data"}:
+        raise HTTPException(409, "Finish deleting your data from the profile screen.")
+    return user
+
+
+def _resolve_user(request: Request, db: Session, identity: tuple[str, str] | None) -> User:
+    if identity:
+        account = db.get(AccountIdentity, identity)
+        if account is None:
+            try:
+                with db.begin_nested():
+                    # Reserve the historical local account before allocating authenticated accounts.
+                    if db.get(User, 1) is None:
+                        db.add(User(id=1))
+                        db.flush()
+                    user = User()
+                    db.add(user)
+                    db.flush()
+                    account = AccountIdentity(issuer=identity[0], subject=identity[1], user_id=user.id)
+                    db.add(account)
+                db.commit()
+            except IntegrityError:
+                db.rollback()
+                account = db.get(AccountIdentity, identity)
+                if account is None:
+                    raise
+        return db.get(User, account.user_id)
+
+    settings = get_settings()
+    if settings.require_auth or settings.cf_access_aud or not _is_local_direct(request):
+        raise HTTPException(401, "Sign in to DAR Careers")
+    uid = 1
+    if settings.local_demo_identity and _is_local_direct(request):
+        try:
+            uid = int(request.headers.get("x-dar-user", "1"))
+        except ValueError:
+            raise HTTPException(400, "invalid user header")
+        if not 1 <= uid <= 1_000_000:
+            raise HTTPException(400, "invalid user")
+        if db.query(AccountIdentity).filter_by(user_id=uid).first():
+            raise HTTPException(404, "local account unavailable")
+    user = db.get(User, uid)
+    if user is None:
+        user = User(id=uid)
+        db.add(user)
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            user = db.get(User, uid)
+            if user is None:
+                raise
+    return user
 
 
 def job_card(db: Session, job: Job, user_id: int, full: bool = False) -> dict:

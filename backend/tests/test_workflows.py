@@ -167,3 +167,15 @@ def test_top_up_fills_batch_without_relaxing_requirements(db, monkeypatch):
     assert len(sess.job_ids) == 20 and added == 19
     reqs = memory.get_requirements(db, u.id)
     assert all(matching.evaluate_eligibility(matching.job_view(db.get(Job, j)), reqs).status != "ineligible" for j in sess.job_ids)
+
+
+def test_changing_back_to_yes_queues_new_generation(client, db, monkeypatch):
+    from app.models import BackgroundTask
+
+    batch = _start_batch(client, db, monkeypatch)
+    job_id = batch["session"]["remaining"][0]
+    for decision in ("yes", "no", "yes"):
+        assert client.post(f"/api/jobs/{job_id}/decision", json={"decision": decision}).status_code == 200
+
+    tasks = db.query(BackgroundTask).filter_by(kind="generate_application").order_by(BackgroundTask.id).all()
+    assert [task.status for task in tasks] == ["cancelled", "queued"]
